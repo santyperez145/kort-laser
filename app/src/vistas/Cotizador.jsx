@@ -19,6 +19,7 @@ import { api } from '@/lib/api';
 import { usarEstado } from '@/lib/estado';
 import { requerimientosDeCotizacion } from '@core/reposicion.js';
 import { crearPlanProduccion } from '@core/produccion.js';
+import { fotoCostoPrevisto } from '@core/costo-real.js';
 import { Panel, PanelCab, PanelTitulo, PanelCuerpo } from '@/componentes/ui/panel';
 import { Boton } from '@/componentes/ui/boton';
 import { Aviso } from '@/componentes/ui/varios';
@@ -430,6 +431,9 @@ export function VistaCotizador() {
       // Es una fotografía del programa vendido. Producción no debe recalcular
       // el nesting con precios, chapas o algoritmos que cambien más adelante.
       planProduccion: crearPlanProduccion(definitiva, doc.items),
+      // Lo previsto por rubro y con sus tasas. La OT lo hereda para poder
+      // compararlo con lo que se consumió de verdad (ver costo-real.js).
+      costoPrevisto: fotoCostoPrevisto(definitiva, doc.items),
       items: doc.items.map((it, i) => {
         const r = definitiva.items[i];
         return {

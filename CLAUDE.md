@@ -19,7 +19,7 @@ npm install        # sólo la primera vez
 npm run build      # compila la interfaz a web-dist/  (hace falta tras tocar app/)
 npm start          # arranca en http://localhost:4321
 npm run dev        # servidor + Vite con recarga en vivo (front en :5173)
-npm test           # 293 verificaciones del núcleo (ejecutado 2026-08-14)
+npm test           # 466 verificaciones del núcleo (ejecutado 2026-12-09)
 ```
 
 En Windows, `INICIAR.bat` hace todo con doble clic: instala si falta, compila
@@ -153,6 +153,27 @@ es stock confiable. La clave `OT:id:programa:chapa` evita duplicados si se
 reintenta una respuesta perdida; una confirmación diferente exige corrección
 explícita y nunca reemplaza trazabilidad en silencio.
 
+### Acceso: esta PC sin clave, la LAN con clave, Vercel sin escritura
+
+`src/server/acceso.js`. Antes cualquiera en la red podía reemplazar la base
+con `POST /api/respaldo`. Ahora:
+
+- **Local = IP de loopback Y `Host` local** (`localhost`, `127.0.0.1`,
+  `[::1]`). Mirar sólo la IP deja pasar DNS rebinding: una página ajena hace
+  que el navegador de esta PC le pegue a 127.0.0.1 con su propio dominio.
+- **Todo lo demás** (`/api` y `/salidas`) exige la cookie `kort_acceso`, que
+  se obtiene con `POST /api/acceso {clave}`. La cookie es un HMAC de la clave,
+  HttpOnly y SameSite=Strict. 10 claves malas en 10 minutos → 429.
+- La clave sale de `KORT_CLAVE` o de `data/clave-taller.txt`; si no hay, **se
+  genera**: la LAN nunca queda abierta por no haberla configurado.
+- `POST /api/telemetria` sigue con su propio token (`KORT_MACHINE_TOKEN`) o
+  sólo local: el puente no maneja cookies.
+- **`X-KORT-Operario` no es identidad**: lo escribe el navegador. Es para la
+  bitácora. No usarlo para decidir permisos.
+- **Con `VERCEL=1` se rechaza toda escritura (503)** salvo
+  `KORT_PERMITIR_EFIMERO=1`: la base está en `/tmp` y se pierde sola. Ahí
+  tampoco existe "esta PC": todo pide clave.
+
 ## Invariantes que no se pueden romper
 
 Estas cuatro cosas, si se rompen, hacen que el sistema cotice mal en silencio.
@@ -283,6 +304,23 @@ vacío.
 **"—", no "0 %"**. Un guión dice "no se puede saber"; un cero miente para el
 lado tranquilizador.
 
+## Costo real por OT: consumo y precio, separados
+
+`src/core/costo-real.js`. El presupuesto guarda `costoPrevisto` (foto por
+ítem y rubro, CON las tasas: $/kg, $/m³ de gas, $/h de cada máquina) y la OT
+la hereda al aprobar, igual que `planProduccion`.
+
+⚠️ **Dos desvíos, nunca uno.** Cantidades reales × tasas congeladas = desvío
+de CONSUMO (eficiencia). Mismas cantidades × tasas de hoy = desvío de PRECIO
+(inflación). Mezclados, un mes de inflación parece un taller que trabaja mal.
+Lo decidió Santiago.
+
+⚠️ **Un rubro sin dato es "—", nunca el previsto.** Rellenar daría desvío cero.
+El material sale de las chapas físicas confirmadas (la del cliente cuenta 0;
+la franja devuelta al stock descuenta). El gas se DERIVA del tiempo real de
+corte y se marca así. Un total suelto de minutos con corte Y plegado no se
+reparte: proporcional a lo previsto daría desvíos iguales por construcción.
+
 ## Un taller no vende chapa: vende horas de máquina
 
 `src/core/rentabilidad.js`. La chapa se compra y se revende; lo escaso, lo que
@@ -332,6 +370,12 @@ por ocupar la máquina, y el aviso es de error.
   con dos agujeros da seis contornos, los agujeros se vuelven piezas y el
   largo de corte sale al doble. Y hay que tomar la línea MEDIA: quedarse con
   el borde externo hace la pieza un ancho de línea más grande.
+
+- **`Number(null)`, `Number('')` y `Number(false)` dan 0.** En telemetría eso
+  convertía "el puente no tiene ese registro" en el cabezal en el cero de
+  máquina y la potencia en 0 W. `opcional()` sólo acepta números o texto no
+  vacío, y en el servidor `z.coerce.number()` va dentro de `lecturaOpcional`
+  por lo mismo. Un dato ausente es `null` y el gráfico deja el hueco.
 
 - **`PUT /api/config` FUSIONA, no reemplaza.** Reemplazaba: mandar sólo
   `{comercial:{margen:50}}` borraba empresa, producción y estructura de costos,

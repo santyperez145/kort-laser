@@ -14,7 +14,9 @@ export function money(v, sim = '$', dec = 2) {
 }
 
 export function num(v, d = 1) {
-  if (!isFinite(v)) return '—';
+  // `isFinite(null)` es true: sin esta guarda un dato ausente explota en
+  // `null.toLocaleString` en vez de mostrarse como "—".
+  if (v == null || !isFinite(v)) return '—';
   return v.toLocaleString('es-AR', { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 

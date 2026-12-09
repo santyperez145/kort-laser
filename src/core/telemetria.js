@@ -8,7 +8,6 @@
 export const ESTADOS_MAQUINA = ['apagada', 'inactiva', 'preparando', 'produciendo', 'pausada', 'alarma'];
 const ESTADOS_VALIDOS = new Set(ESTADOS_MAQUINA);
 const n = (v, d = 0) => Number.isFinite(Number(v)) ? Number(v) : d;
-const acotar = (v, min, max) => Math.max(min, Math.min(max, n(v)));
 
 /**
  * Un número que puede faltar. Devuelve null y NO 0.
@@ -20,8 +19,26 @@ const acotar = (v, min, max) => Math.max(min, Math.min(max, n(v)));
  * fuente apagada, que es indistinguible de que lo esté de verdad.
  */
 function opcional(v) {
+  // Sólo números o texto con algo adentro. `Number(null)`, `Number('')`,
+  // `Number(false)` y `Number([])` dan 0: dejar pasar cualquiera de esos
+  // convertía el null que manda el puente para un registro sin configurar en
+  // un cero de máquina. Pasó con la posición: el cabezal aparecía en (0, 0).
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string' || v.trim() === '') return null;
   const x = Number(v);
   return Number.isFinite(x) ? x : null;
+}
+
+/** Un opcional acotado a un rango: lo imposible se recorta, lo ausente sigue null. */
+function acotarOpcional(v, min, max) {
+  const x = opcional(v);
+  return x == null ? null : Math.max(min, Math.min(max, x));
+}
+
+/** Un contador entero no negativo, o null si el equipo no lo informa. */
+function contador(v) {
+  const x = opcional(v);
+  return x == null ? null : Math.max(0, Math.round(x));
 }
 
 /**
@@ -75,13 +92,16 @@ export function normalizarMuestra(muestra = {}, ahora = new Date()) {
     modo: String(muestra.modo || '').trim().slice(0, 60),
     programa: String(muestra.programa || '').trim().slice(0, 180),
     ordenId: String(muestra.ordenId || muestra.orden_id || '').trim().slice(0, 80),
-    progreso: acotar(muestra.progreso, 0, 100),
-    potenciaPct: acotar(muestra.potenciaPct ?? muestra.potencia_pct, 0, 100),
-    velocidadMMMin: Math.max(0, n(muestra.velocidadMMMin ?? muestra.velocidad_mm_min)),
+    // Avance, potencia y velocidad pueden faltar: un puente que no tiene ese
+    // registro configurado no sabe el valor, y un 0 en el gráfico diría que
+    // la máquina está parada. Van null y el gráfico deja el hueco.
+    progreso: acotarOpcional(muestra.progreso, 0, 100),
+    potenciaPct: acotarOpcional(muestra.potenciaPct ?? muestra.potencia_pct, 0, 100),
+    velocidadMMMin: acotarOpcional(muestra.velocidadMMMin ?? muestra.velocidad_mm_min, 0, Infinity),
     gas: String(muestra.gas || '').trim().toUpperCase().slice(0, 16),
     alarma: String(muestra.alarma || '').trim().slice(0, 500),
-    piezasBuenas: Math.max(0, Math.round(n(muestra.piezasBuenas ?? muestra.piezas_buenas))),
-    piezasRechazadas: Math.max(0, Math.round(n(muestra.piezasRechazadas ?? muestra.piezas_rechazadas))),
+    piezasBuenas: contador(muestra.piezasBuenas ?? muestra.piezas_buenas),
+    piezasRechazadas: contador(muestra.piezasRechazadas ?? muestra.piezas_rechazadas),
     fuente: String(muestra.fuente || 'adaptador').trim().slice(0, 60),
     posicion: normalizarPosicion(muestra.posicion),
     laser: normalizarLaser(muestra.laser),
@@ -160,9 +180,12 @@ export function resumirTelemetria(muestras = [], ahora = new Date(), opciones = 
   const tiempoConectado = ESTADOS_MAQUINA.reduce((s, e) => s + segundosPorEstado[e], 0);
   const tiempoPlanificado = tiempoConectado - segundosPorEstado.apagada;
   const disponibilidad = tiempoPlanificado > 0 ? segundosPorEstado.produciendo / tiempoPlanificado : null;
-  const buenas = ultima?.piezasBuenas || 0;
-  const rechazadas = ultima?.piezasRechazadas || 0;
-  const calidad = buenas + rechazadas > 0 ? buenas / (buenas + rechazadas) : null;
+  // Calidad sólo con los DOS contadores: si falta el de rechazadas, tomarlo
+  // como 0 daría 100 % de piezas buenas sin haber medido ninguna mala.
+  const buenas = ultima?.piezasBuenas;
+  const rechazadas = ultima?.piezasRechazadas;
+  const calidad = buenas != null && rechazadas != null && buenas + rechazadas > 0
+    ? buenas / (buenas + rechazadas) : null;
 
   return {
     conectada, edadSeg, ultima, segundosPorEstado, tiempoConectado,
@@ -180,6 +203,13 @@ export function resumirTelemetria(muestras = [], ahora = new Date(), opciones = 
  * que el cabezal nunca pasó. `recorridoCabezal` trabaja sobre las muestras
  * crudas por eso mismo.
  */
+/** Promedio de las lecturas que existen; null si ninguna existe. Promediar
+    un null como 0 bajaría la curva justo donde el puente perdió el dato. */
+function promedioConocido(lote, campo) {
+  const valores = lote.map((x) => x[campo]).filter((v) => v != null);
+  return valores.length ? valores.reduce((s, v) => s + v, 0) / valores.length : null;
+}
+
 export function serieTelemetria(muestras = [], maxPuntos = 240) {
   const lista = (muestras || []).map((m) => normalizarMuestra(m));
   if (lista.length <= maxPuntos) return lista;
@@ -190,8 +220,8 @@ export function serieTelemetria(muestras = [], maxPuntos = 240) {
     const ultima = lote.at(-1);
     salida.push({
       ...ultima,
-      potenciaPct: lote.reduce((s, x) => s + x.potenciaPct, 0) / lote.length,
-      velocidadMMMin: lote.reduce((s, x) => s + x.velocidadMMMin, 0) / lote.length,
+      potenciaPct: promedioConocido(lote, 'potenciaPct'),
+      velocidadMMMin: promedioConocido(lote, 'velocidadMMMin'),
     });
   }
   return salida;

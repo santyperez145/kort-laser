@@ -11,6 +11,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import {
+  esPedidoLocal, nombreDeHost, generarClave, normalizarClave, tokenDeAcceso, igualesSeguro,
+  leerCookie, cargarClave, crearFreno,
+} from '../src/server/acceso.js';
 
 import {
   rect, circle, slot, polyline, makeShape, shapeArea, shapeCutLength,
@@ -70,6 +76,7 @@ import { planReposicion, requerimientosDeCotizacion } from '../src/core/reposici
 import { normalizarMuestra, resumirTelemetria, serieTelemetria, recorridoCabezal } from '../src/core/telemetria.js';
 import { decodificar, anchoDe, armarMuestra } from '../scripts/puente-maquina.js';
 import { crearPlanProduccion, aplicarEventoTaller, resumenTaller, retazoSeguroDePrograma } from '../src/core/produccion.js';
+import { fotoCostoPrevisto, costoRealDeOrden, materialConsumido, tasasDeHoy } from '../src/core/costo-real.js';
 import { aplicarEventoCalidad, evaluarMedicion, resumenCalidad } from '../src/core/calidad.js';
 import { auditarFabricabilidad } from '../src/core/fabricabilidad.js';
 import { segmentarPieza } from '../src/core/segmentacion.js';
@@ -5161,6 +5168,150 @@ test('SQLite persiste y recupera las muestras de máquina', () => {
   assert.ok(dbt.exportarTodo().telemetria.length >= 1, 'el respaldo incluye una ventana de telemetría');
 });
 
+test('un dato ausente de telemetría queda null y no se vuelve cero', () => {
+  // El puente manda null para cada registro sin configurar. Number(null) es 0:
+  // antes el cabezal aparecía en el cero de máquina y la potencia en 0 W.
+  const m = normalizarMuestra({
+    estado: 'produciendo', posicion: { x: null, y: 120, z: '' },
+    laser: { potenciaW: null, potencia_w: null, tempC: 24, horasEmitiendo: false },
+    potenciaPct: null, velocidadMMMin: '', progreso: undefined, piezasBuenas: null,
+  });
+  assert.deepEqual(m.posicion, { x: null, y: 120, z: null });
+  assert.equal(m.laser.potenciaW, null);
+  assert.equal(m.laser.tempC, 24);
+  assert.equal(m.laser.horasEmitiendo, null, 'un booleano no es una lectura');
+  assert.equal(m.potenciaPct, null);
+  assert.equal(m.velocidadMMMin, null);
+  assert.equal(m.progreso, null);
+  assert.equal(m.piezasBuenas, null);
+  // Los ceros de verdad se conservan: 0 mm es el cero de máquina.
+  const cero = normalizarMuestra({ estado: 'inactiva', posicion: { x: 0, y: '0' }, potenciaPct: 0 });
+  assert.deepEqual(cero.posicion, { x: 0, y: 0, z: null });
+  assert.equal(cero.potenciaPct, 0);
+});
+
+test('sin coordenadas no se dibuja un recorrido en el cero de máquina', () => {
+  const muestras = [0, 1, 2].map((i) => ({
+    fecha: new Date(Date.UTC(2026, 7, 22, 12, 0, i)).toISOString(),
+    estado: 'produciendo', posicion: { x: null, y: null, z: null },
+  }));
+  assert.equal(recorridoCabezal(muestras).length, 0);
+});
+
+test('la serie reducida promedia sólo las lecturas que existen', () => {
+  const muestras = Array.from({ length: 4 }, (_, i) => ({
+    fecha: new Date(Date.UTC(2026, 7, 22, 12, 0, i)).toISOString(),
+    estado: 'produciendo', potenciaPct: i < 2 ? 60 : null, velocidadMMMin: null,
+  }));
+  const serie = serieTelemetria(muestras, 2);
+  assert.equal(serie[0].potenciaPct, 60, 'promediar el null como 0 daría 30');
+  assert.equal(serie[1].potenciaPct, null, 'sin lecturas queda el hueco');
+  assert.equal(serie[0].velocidadMMMin, null);
+});
+
+test('sin contador de rechazadas no se inventa 100 % de calidad', () => {
+  const r = resumirTelemetria([{ fecha: '2026-08-22T12:00:00Z', estado: 'produciendo', piezasBuenas: 10 }],
+    new Date('2026-08-22T12:00:05Z'));
+  assert.equal(r.calidad, null);
+  const r2 = resumirTelemetria([{ fecha: '2026-08-22T12:00:00Z', estado: 'produciendo', piezasBuenas: 9, piezasRechazadas: 1 }],
+    new Date('2026-08-22T12:00:05Z'));
+  cerca(r2.calidad, 0.9);
+});
+
+grupo('Acceso a la API');
+
+test('esta PC es loopback Y nombre local; un dominio ajeno no lo es aunque la IP sea local', () => {
+  assert.equal(esPedidoLocal({ ip: '127.0.0.1', host: 'localhost:4321' }), true);
+  assert.equal(esPedidoLocal({ ip: '::1', host: '[::1]:4321' }), true);
+  assert.equal(esPedidoLocal({ ip: '::ffff:127.0.0.1', host: '127.0.0.1' }), true);
+  assert.equal(esPedidoLocal({ ip: '127.0.0.1', host: 'atacante.example' }), false, 'DNS rebinding');
+  assert.equal(esPedidoLocal({ ip: '192.168.1.20', host: 'localhost:4321' }), false);
+  assert.equal(esPedidoLocal({ ip: '127.0.0.1', host: 'localhost', enVercel: true }), false);
+  assert.equal(nombreDeHost('LocalHost:5173'), 'localhost');
+});
+
+test('la clave se tipea como venga y la cookie nunca la lleva', () => {
+  const clave = generarClave();
+  assert.match(clave, /^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$/);
+  assert.equal(normalizarClave(' abcde-fghjk '), 'ABCDEFGHJK');
+  assert.equal(tokenDeAcceso('abcde fghjk'), tokenDeAcceso('ABCDE-FGHJK'));
+  assert.ok(!tokenDeAcceso(clave).includes(normalizarClave(clave)));
+  assert.equal(igualesSeguro('a', 'a'), true);
+  assert.equal(igualesSeguro('a', 'ab'), false);
+  assert.equal(leerCookie('x=1; kort_acceso=abc; y=2', 'kort_acceso'), 'abc');
+  assert.equal(leerCookie('', 'kort_acceso'), null);
+});
+
+test('la clave se genera una vez, se guarda y KORT_CLAVE manda', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kort-clave-'));
+  try {
+    const a = cargarClave(dir, {});
+    assert.equal(a.origen, 'generada');
+    assert.equal(cargarClave(dir, {}).clave, a.clave, 'reiniciar no cambia la clave de las tablets');
+    assert.equal(cargarClave(dir, { KORT_CLAVE: 'MIA-123' }).clave, 'MIA-123');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('el freno corta después de 10 intentos y se libera con el tiempo', () => {
+  let t = 0;
+  const f = crearFreno({ maximo: 10, ventanaMs: 1000, ahora: () => t });
+  for (let i = 0; i < 10; i++) f.fallo('ip');
+  assert.equal(f.bloqueado('ip'), true);
+  assert.equal(f.bloqueado('otra'), false);
+  t = 2000;
+  assert.equal(f.bloqueado('ip'), false);
+});
+
+/* El servidor real, en un proceso aparte: server.js decide en el import si
+   está en Vercel. Lo que se fija acá es lo que le pasaba a la LAN antes:
+   cualquiera podía reemplazar la base con POST /api/respaldo. */
+const servidorTaller = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'acceso-servidor.mjs')],
+  { env: { ...process.env, VERCEL: '', KORT_CLAVE: '' }, encoding: 'utf8' }));
+const servidorVercel = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'acceso-servidor.mjs')],
+  { env: { ...process.env, VERCEL: '1' }, encoding: 'utf8' }));
+
+test('la LAN sin clave no lee, no escribe ni baja PDF; esta PC sí', () => {
+  const t = servidorTaller;
+  assert.equal(t.localGet.status, 200);
+  assert.equal(t.escrituraLocal.status, 200);
+  for (const k of ['lanGet', 'rebindGet', 'lanRespaldo', 'lanSalidas', 'lanCookieFalsa']) {
+    assert.equal(t[k].status, 401, k);
+    assert.equal(t[k].codigo, 'clave-requerida', k);
+  }
+  assert.equal(t.claveGenerada, true, 'sin KORT_CLAVE se genera una: la LAN nunca queda abierta');
+});
+
+test('con la clave la tablet entra con una cookie HttpOnly y SameSite=Strict', () => {
+  const t = servidorTaller;
+  assert.equal(t.claveMala.status, 401);
+  assert.equal(t.claveBuena.status, 200);
+  assert.match(t.claveBuena.cookie, /HttpOnly/);
+  assert.match(t.claveBuena.cookie, /SameSite=Strict/);
+  assert.equal(t.lanConCookie.status, 200);
+  assert.equal(t.escrituraConCookie.status, 200);
+  assert.equal(t.frenado.status, 429, 'diez errores seguidos frenan aunque después venga la buena');
+});
+
+test('la telemetría sólo entra desde el puente local y un vacío por HTTP sigue siendo null', () => {
+  const t = servidorTaller;
+  assert.equal(t.telemetriaLan.status, 403);
+  assert.equal(t.telemetriaRebind.status, 403);
+  assert.equal(t.telemetriaLocal.status, 201);
+  assert.deepEqual(t.telemetriaLocal.json.posicion, { x: null, y: 120, z: null });
+  assert.equal(t.telemetriaLocal.json.laser.potenciaW, null);
+});
+
+test('en Vercel no se guarda nada y nadie entra sin clave', () => {
+  const v = servidorVercel;
+  assert.equal(v.localGet.status, 401, 'en Vercel no existe "esta PC"');
+  assert.equal(v.lanAcceso.json.escrituraEfimera, true);
+  assert.equal(v.lanConCookie.status, 200, 'leer con clave sí');
+  assert.equal(v.escrituraConCookie.status, 503);
+  assert.equal(v.escrituraConCookie.codigo, 'almacenamiento-efimero');
+});
+
 grupo('Producción y clasificación de taller');
 
 const nestingPrueba = {
@@ -5263,6 +5414,114 @@ test('una no conformidad conserva el origen y alimenta la reposición', () => {
   assert.equal(resumenCalidad(orden).reposiciones, 2);
   orden = aplicarEventoCalidad(orden, { tipo:'cerrar-no-conformidad', id:'nc-1', resolucion:'Recortadas y controladas' });
   assert.equal(resumenCalidad(orden).reposiciones, 0);
+});
+
+/* ================================================================== */
+grupo('Costo real por OT');
+
+const cotiReal = cotizarPresupuesto({
+  items: [{ nombre: 'Ménsula', shape: makeShape(rect(0, 0, 300, 200, 10), [circle(80, 100, 12)]),
+    materialId: 'acero-sae1010', espesor: 2, cantidad: 20, plegado: { pliegues: 2, largoPliegue: 200, angulo: 90 } }],
+}, CTX);
+const fotoReal = fotoCostoPrevisto(cotiReal);
+const ordenBase = () => ({ id: 'ot-real', resumen: cotiReal.resumen, costoPrevisto: fotoReal, planProduccion: crearPlanProduccion(cotiReal) });
+const confirmarTodas = (orden, origen = 'chapa-nueva', extra = {}) => {
+  for (const p of orden.planProduccion.programas) {
+    p.layout.forEach((_, ci) => { orden = aplicarEventoTaller(orden, { tipo: 'confirmar-chapa', programaId: p.id, chapaIndice: ci, origen, ...extra }); });
+  }
+  return orden;
+};
+const segPrevistos = (clave) => fotoReal.items.reduce((a, it) => a + it.segundos[clave], 0);
+
+test('la foto del previsto suma lo mismo que la cotización', () => {
+  const suma = fotoReal.items.reduce((a, it) => a + it.costos.material + it.costos.corte + it.costos.gas + it.costos.plegado + it.costos.manual + it.costos.externos, 0);
+  assert.ok(Math.abs(suma - cotiReal.resumen.costo) < 0.01, `${suma} vs ${cotiReal.resumen.costo}`);
+  assert.ok(fotoReal.tasas.precioKg['acero-sae1010'] > 0);
+  assert.ok(fotoReal.items[0].programaId);
+});
+
+test('sin datos reales NO rellena con el previsto: queda incompleto y dice qué falta', () => {
+  const r = costoRealDeOrden(ordenBase(), { materiales: DEFAULT_MATERIALS });
+  assert.equal(r.completo, false);
+  assert.equal(r.real, null);
+  assert.ok(r.rubros.every((x) => x.real === null && x.fuente === 'sin-dato'));
+  assert.ok(r.faltan.length >= 3);
+});
+
+test('tiempo real igual al previsto y precios iguales: desvío de consumo cero en horas', () => {
+  let o = confirmarTodas(ordenBase());
+  o.real = { segundos: segPrevistos('corte') + segPrevistos('plegado'),
+    porProceso: { corte: segPrevistos('corte'), plegado: segPrevistos('plegado') } };
+  const r = costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS });
+  assert.equal(r.completo, true, r.faltan.join(' | '));
+  for (const k of ['corte', 'gas', 'plegado']) {
+    const x = r.rubros.find((y) => y.clave === k);
+    assert.ok(Math.abs(x.desvioConsumo) < 0.01, k);
+    assert.ok(Math.abs(x.desvioPrecio) < 0.01, k);
+  }
+  assert.equal(r.rubros.find((y) => y.clave === 'gas').fuente, 'derivado');
+});
+
+test('la inflación va al desvío de PRECIO, no al de consumo', () => {
+  let o = confirmarTodas(ordenBase());
+  o.real = { porProceso: { corte: segPrevistos('corte'), plegado: segPrevistos('plegado') }, segundos: 1 };
+  const base = costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS });
+  const hoy = { ...fotoReal.tasas, precioKg: { 'acero-sae1010': fotoReal.tasas.precioKg['acero-sae1010'] * 1.2 },
+    costoHoraLaser: fotoReal.tasas.costoHoraLaser * 1.1 };
+  const r = costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS, hoy });
+  const mat = r.rubros.find((y) => y.clave === 'material');
+  const mat0 = base.rubros.find((y) => y.clave === 'material');
+  assert.equal(mat.desvioConsumo, mat0.desvioConsumo);
+  assert.ok(Math.abs(mat.desvioPrecio - mat.real * 0.2) < 0.01);
+  const corte = r.rubros.find((y) => y.clave === 'corte');
+  assert.ok(Math.abs(corte.desvioConsumo) < 0.01);
+  assert.ok(Math.abs(corte.desvioPrecio - corte.real * 0.1) < 0.01);
+  assert.ok(r.real.desvioPrecio > 0);
+  assert.equal(r.real.desvioConsumo, base.real.desvioConsumo);
+});
+
+test('más minutos de máquina es desvío de consumo y baja la utilidad por hora', () => {
+  let o = confirmarTodas(ordenBase());
+  const c = segPrevistos('corte') * 1.5, p = segPrevistos('plegado');
+  o.real = { segundos: c + p, porProceso: { corte: c, plegado: p } };
+  const r = costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS });
+  const corte = r.rubros.find((y) => y.clave === 'corte');
+  assert.ok(Math.abs(corte.desvioPct - 50) < 0.01);
+  assert.ok(r.real.utilidadPorHora < r.previsto.utilidadPorHora);
+});
+
+test('la chapa del cliente cuenta cero y el retazo devuelto descuenta', () => {
+  let o = confirmarTodas(ordenBase(), 'cliente');
+  o.real = { porProceso: { corte: 1, plegado: 1 } };
+  assert.equal(costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS }).rubros.find((y) => y.clave === 'material').real, 0);
+  const sinGuardar = confirmarTodas(ordenBase());
+  const guardando = confirmarTodas(ordenBase(), 'chapa-nueva', { guardarRetazo: true });
+  const kg = (x) => materialConsumido(x, DEFAULT_MATERIALS).reduce((a, p) => a + p.kgNetos, 0);
+  const devuelto = materialConsumido(guardando, DEFAULT_MATERIALS).reduce((a, p) => a + p.kgDevueltos, 0);
+  if (devuelto > 0) assert.ok(Math.abs(kg(sinGuardar) - kg(guardando) - devuelto) < 1e-6);
+  else assert.equal(kg(sinGuardar), kg(guardando));
+});
+
+test('el total suelto con corte y plegado no se reparte inventando proporciones', () => {
+  let o = confirmarTodas(ordenBase());
+  o.real = { segundos: 3600 };
+  const r = costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS });
+  assert.equal(r.rubros.find((y) => y.clave === 'corte').real, null);
+  assert.equal(r.rubros.find((y) => y.clave === 'plegado').real, null);
+  assert.equal(r.completo, false);
+});
+
+test('una chapa sin confirmar deja el material sin dato', () => {
+  const o = ordenBase();
+  o.real = { porProceso: { corte: 1, plegado: 1 } };
+  assert.equal(costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS }).rubros.find((y) => y.clave === 'material').real, null);
+});
+
+test('una OT vieja sin foto compara sólo horas y lo dice', () => {
+  const r = costoRealDeOrden({ resumen: cotiReal.resumen, real: { segundos: 600 } });
+  assert.equal(r.modo, 'parcial');
+  assert.equal(r.completo, false);
+  assert.equal(r.horasReales, 600 / 3600);
 });
 
 if (dbt) {

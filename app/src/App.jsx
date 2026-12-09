@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { HashRouter, Routes, Route } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster, toast } from 'sonner';
@@ -20,6 +20,8 @@ import { VistaConfiguracion } from '@/vistas/Configuracion';
 import { VistaClientes } from '@/vistas/Clientes';
 import { Aviso } from '@/componentes/ui/varios';
 import { Boton } from '@/componentes/ui/boton';
+import { Campo, Entrada } from '@/componentes/ui/campos';
+import { api } from '@/lib/api';
 
 const cliente = new QueryClient({
   defaultOptions: {
@@ -80,15 +82,70 @@ function SinConexion({ mensaje, alReintentar }) {
   );
 }
 
+/**
+ * Las tablets y las otras PC del taller entran con la clave que muestra el
+ * servidor al arrancar. Se pide una sola vez: el servidor deja una cookie que
+ * dura un año. Esta PC no la ve nunca.
+ */
+function PantallaClave({ alEntrar }) {
+  const [clave, setClave] = useState('');
+  const [error, setError] = useState(null);
+  const [enviando, setEnviando] = useState(false);
+
+  const entrar = async (ev) => {
+    ev.preventDefault();
+    setEnviando(true);
+    setError(null);
+    try {
+      await api.post('acceso', { clave });
+      await alEntrar();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  return (
+    <div className="grid h-full place-items-center p-6">
+      <form className="panel-kort w-full max-w-sm p-6" onSubmit={entrar}>
+        <h1 className="text-lg font-bold">Clave del taller</h1>
+        <p className="mt-1 text-[13px] text-suave">
+          Este equipo no es la PC del taller. Cargá la clave que aparece en la ventana del servidor
+          al arrancar KORT. Se pide una sola vez por equipo.
+        </p>
+        <Campo etiqueta="Clave" className="mt-4">
+          <Entrada
+            autoFocus
+            autoComplete="off"
+            autoCapitalize="characters"
+            value={clave}
+            onChange={(e) => setClave(e.target.value)}
+            placeholder="XXXXX-XXXXX"
+          />
+        </Campo>
+        {error ? <Aviso nivel="error" className="mt-3">{error}</Aviso> : null}
+        <Boton tono="corte" className="mt-4 w-full" type="submit" disabled={enviando || !clave.trim()}>
+          {enviando ? 'Verificando…' : 'Entrar'}
+        </Boton>
+      </form>
+    </div>
+  );
+}
+
 export function App() {
   const cargar = usarEstado((s) => s.cargar);
   const listo = usarEstado((s) => s.listo);
   const error = usarEstado((s) => s.errorConexion);
+  const requiereClave = usarEstado((s) => s.requiereClave);
   const iniciarTema = usarTema((s) => s.iniciar);
 
   useEffect(() => {
     iniciarTema();
-    cargar().catch((e) => toast.error('No se pudo conectar con el servidor: ' + e.message));
+    cargar().catch((e) => {
+      // Sin clave no es una falla de conexión: la pantalla de clave ya lo dice.
+      if (e.codigo !== 'clave-requerida') toast.error('No se pudo conectar con el servidor: ' + e.message);
+    });
   }, [cargar, iniciarTema]);
 
   /**
@@ -111,9 +168,17 @@ export function App() {
     return () => window.removeEventListener('message', alMensaje);
   }, [cargar]);
 
+  useEffect(() => {
+    const alPerderAcceso = () => usarEstado.setState({ listo: false, requiereClave: true });
+    window.addEventListener('kort-clave-requerida', alPerderAcceso);
+    return () => window.removeEventListener('kort-clave-requerida', alPerderAcceso);
+  }, []);
+
   return (
     <QueryClientProvider client={cliente}>
-      {error && !listo ? (
+      {requiereClave && !listo ? (
+        <PantallaClave alEntrar={() => cargar()} />
+      ) : error && !listo ? (
         <SinConexion mensaje={error} alReintentar={() => cargar().catch(() => {})} />
       ) : (
         <HashRouter>
