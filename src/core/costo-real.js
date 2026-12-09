@@ -169,10 +169,34 @@ export function tasasDeHoy({ materiales = [], config = {}, costoHoraLaser, costo
 export function materialConsumido(orden, materiales = []) {
   const programas = [];
   for (const p of orden?.planProduccion?.programas || []) {
-    const confirmadas = orden?.taller?.corte?.programas?.[p.id]?.chapas || {};
+    const ep = orden?.taller?.corte?.programas?.[p.id];
+    const confirmadas = ep?.chapas || {};
     const mat = materiales.find((m) => m.id === p.materialId);
     const densidad = nz(mat?.densidad);
     const esp = nz(p.espesor);
+    /* Programa cortado en una tanda con otras OT: la OT consumió su parte de
+       cada chapa física, por el área que ocupan sus piezas (`tandas.js`).
+       Incompleto hasta que se confirmen todas las chapas de la tanda en las
+       que tiene piezas. */
+    if (ep?.tanda) {
+      const ct = ep.consumoTanda || { chapas: 0, confirmadas: 0, partes: [] };
+      let kgT = 0, devT = 0;
+      for (const parte of ct.partes || []) {
+        kgT += nz(parte.fraccion) * (nz(parte.medidas?.w) * nz(parte.medidas?.h) * esp * densidad) / 1e6;
+        if (parte.guardarRetazo && parte.retazo?.util) {
+          devT += nz(parte.fraccion) * (nz(parte.retazo.w) * nz(parte.retazo.h) * esp * densidad) / 1e6;
+        }
+      }
+      programas.push({
+        programaId: p.id, materialId: p.materialId, espesor: esp,
+        chapas: nz(ct.chapas), confirmadas: nz(ct.confirmadas), delCliente: 0,
+        kgBrutos: kgT, kgDevueltos: devT, kgNetos: Math.max(0, kgT - devT),
+        completo: nz(ct.chapas) > 0 && nz(ct.confirmadas) === nz(ct.chapas),
+        sinDensidad: !(densidad > 0),
+        tanda: ep.tanda,
+      });
+      continue;
+    }
     const total = (p.layout || []).length;
     let kg = 0, kgDevueltos = 0, confirmadasN = 0, delCliente = 0;
     for (let ci = 0; ci < total; ci++) {

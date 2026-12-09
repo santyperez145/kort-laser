@@ -555,6 +555,14 @@ por ocupar la máquina, y el aviso es de error.
   huecos las piezas van con su caja ORIGINAL y el giro aparte: la caja de
   forma real ya viene girada.
 
+- **Una tanda junta OT en la chapa, no en la factura.** `tandas.js` reanida
+  programas de varias OT con la geometría congelada en `programa.formas`.
+  Cada pieza lleva `ot: {ordenId, programaId, chapaIndice, piezaIndice}` y
+  se clasifica en SU OT; el material se reparte por área a cada OT
+  (`consumoTanda`). La OT no confirma chapa propia mientras está en tanda, y
+  el servidor revalida la tanda entera con la geometría de las OT, nunca con
+  la que manda el navegador.
+
 - **El DXF de nesting ubica cada pieza con `colocacionDePieza()`**, que vive
   en `nesting.js` al lado del motor. Giraba 90° cualquier pieza con `rot`
   distinto de cero: las que el motor puso a 180° o 270° salían encimadas en

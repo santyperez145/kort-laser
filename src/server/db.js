@@ -734,6 +734,7 @@ export class DB {
       materiales: this.leerCrudo('materiales'),
       maquinas: this.leerCrudo('maquinas'),
       retazos: this.leerCrudo('retazos') || [],
+      tandas: this.leerCrudo('tandas') || [],
       clientes: this.lista('clientes'),
       presupuestos: this.lista('presupuestos'),
       ordenes: this.lista('ordenes'),
@@ -752,7 +753,7 @@ export class DB {
       for (const t of ['presupuesto_items', 'presupuestos', 'ordenes', 'piezas', 'clientes', 'busqueda', 'telemetria_maquina']) {
         this.db.run(`DELETE FROM ${t}`);
       }
-      for (const doc of ['config', 'materiales', 'maquinas', 'retazos']) {
+      for (const doc of ['config', 'materiales', 'maquinas', 'retazos', 'tandas']) {
         if (data[doc]) this.escribir(doc, data[doc]);
       }
       for (const col of ['clientes', 'presupuestos', 'ordenes', 'piezas']) {

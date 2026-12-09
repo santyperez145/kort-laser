@@ -430,7 +430,7 @@ export function VistaCotizador() {
       requerimientosChapa: requerimientosDeCotizacion(definitiva),
       // Es una fotografía del programa vendido. Producción no debe recalcular
       // el nesting con precios, chapas o algoritmos que cambien más adelante.
-      planProduccion: crearPlanProduccion(definitiva, doc.items),
+      planProduccion: crearPlanProduccion(definitiva, doc.items, resueltos.filter((i) => i.shape).map((i) => i.shape)),
       // Lo previsto por rubro y con sus tasas. La OT lo hereda para poder
       // compararlo con lo que se consumió de verdad (ver costo-real.js).
       costoPrevisto: fotoCostoPrevisto(definitiva, doc.items),

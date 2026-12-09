@@ -27,6 +27,10 @@ import { fileURLToPath } from 'node:url';
 
 import { generarDXF } from '../src/core/dxf-write.js';
 import { makeShape, rect, circle } from '../src/core/geometry.js';
+import { cotizarPresupuesto, DEFAULT_CONFIG } from '../src/core/pricing.js';
+import { crearPlanProduccion } from '../src/core/produccion.js';
+import { DEFAULT_MATERIALS } from '../src/core/materials.js';
+import { DEFAULT_MACHINE, DEFAULT_PLEGADORA } from '../src/core/cutting.js';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (!fs.existsSync(path.join(RAIZ, 'web-dist', 'index.html'))) {
@@ -92,7 +96,7 @@ function grupo(t) {
 
 async function ir(ruta) {
   await pagina.goto(URL_APP + '#' + ruta);
-  await pagina.locator('main').waitFor();
+  await pagina.locator('main').first().waitFor();
 }
 
 /** El toast de sonner: la única confirmación visible de que algo se guardó. */
@@ -346,6 +350,36 @@ try {
     assert.equal((await api('presupuestos')).length, 1);
     assert.equal((await api('ordenes')).length, 1);
   });
+  /* ================================================================== */
+  grupo('Producción: tandas de varias OT');
+
+  await test('dos OT con chapas a medias se juntan en una tanda desde Producción', async () => {
+    const ctx = { materiales: DEFAULT_MATERIALS, maquinas: [DEFAULT_MACHINE, DEFAULT_PLEGADORA], config: DEFAULT_CONFIG };
+    for (const nombre of ['Tanda uno', 'Tanda dos']) {
+      const items = [{ nombre: 'Placa e2e', shape: makeShape(rect(0, 0, 500, 400)), materialId: 'acero-sae1010', espesor: 2, cantidad: 10 }];
+      const coti = cotizarPresupuesto({ items }, ctx);
+      const pres = await api('presupuestos', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cliente: { nombre }, estado: 'enviado', items, planProduccion: crearPlanProduccion(coti, items, items.map((x) => x.shape)) }) });
+      await api('ordenes/aprobar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ presupuestoId: pres.id }) });
+    }
+    await ir('/ordenes');
+    await pagina.reload(); // las OT se crearon por la API: la lista en caché no las tiene
+    const panel = pagina.locator('[data-prueba="panel-tandas"]');
+    await panel.getByRole('button', { name: 'Probar' }).first().click();
+    const [antes, despues] = (await panel.getByText(/\d+ → \d+ chapas/).innerText()).match(/\d+/g).map(Number);
+    assert.ok(despues < antes, `${antes} → ${despues}`);
+    await panel.getByRole('button', { name: 'Armar tanda' }).click();
+    await esperarAviso('armada');
+    await pagina.getByRole('heading', { name: /^Tanda / }).waitFor();
+    await pagina.getByText('Confirmar chapa física antes de cortar').waitFor();
+    const tandas = await api('tandas');
+    assert.equal(tandas.filter((t) => t.estado !== 'deshecha').length, 1);
+    await pagina.getByRole('button', { name: 'Deshacer' }).click();
+    await pagina.getByText('Cola de taller').waitFor();
+    await pagina.waitForTimeout(500);
+    assert.equal((await api('tandas')).filter((t) => t.estado !== 'deshecha').length, 0);
+  });
+
 } finally {
   await navegador.close();
   await new Promise((ok) => servidor.close(ok));

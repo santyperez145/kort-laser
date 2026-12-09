@@ -25,6 +25,7 @@ import { DEFAULT_MATERIALS } from '../src/core/materials.js';
 import { DEFAULT_MACHINE, DEFAULT_PLEGADORA } from '../src/core/cutting.js';
 import { cotizarPresupuesto, DEFAULT_CONFIG } from '../src/core/pricing.js';
 import { crearPlanProduccion } from '../src/core/produccion.js';
+import { gruposCombinables, armarTanda } from '../src/core/tandas.js';
 import { requerimientosDeCotizacion } from '../src/core/reposicion.js';
 
 // Las rutas se fijan ANTES de importar el servidor: las lee al cargarse.
@@ -487,6 +488,73 @@ try {
       assert.equal((await pedir('GET', ruta)).status, 200, ruta);
     }
   });
+  /* ================================================================== */
+  grupo('Tandas: varias OT en la misma chapa');
+
+  const placaT = { nombre: 'Placa tanda', shape: makeShape(rect(0, 0, 500, 400)), materialId: 'acero-sae1010', espesor: 2, cantidad: 10 };
+  async function otParaTanda() {
+    const items = [placaT];
+    const coti = cotizarPresupuesto({ items }, CTX);
+    const pres = await pedir('POST', '/presupuestos', {
+      cliente: { nombre: 'Tanda' }, estado: 'enviado', items,
+      planProduccion: crearPlanProduccion(coti, items, items.map((i) => i.shape)),
+      requerimientosChapa: requerimientosDeCotizacion(coti),
+    });
+    return (await pedir('POST', '/ordenes/aprobar', { presupuestoId: pres.body.id })).body.orden;
+  }
+  const otT1 = await otParaTanda();
+  const otT2 = await otParaTanda();
+  const opts = { separacion: DEFAULT_CONFIG.produccion.separacionPiezas, margen: DEFAULT_CONFIG.produccion.margenChapa };
+  const grupoT = gruposCombinables([otT1, otT2])[0];
+  const armada = armarTanda(grupoT.miembros, [otT1, otT2], opts);
+  let tandaId;
+
+  await test('una tanda tocada a mano se rechaza y no marca ninguna OT', async () => {
+    const roto = JSON.parse(JSON.stringify(armada.tanda.layout));
+    roto[0].piezas.pop();
+    const r = await pedir('POST', '/tandas', { miembros: grupoT.miembros, layout: roto });
+    assert.equal(r.status, 409);
+    const o = (await pedir('GET', `/ordenes/${otT1.id}`)).body;
+    assert.equal(o.taller?.corte?.programas?.[grupoT.miembros[0].programaId]?.tanda, undefined);
+  });
+
+  await test('armar la tanda marca las dos OT; reintentar no arma otra', async () => {
+    const r = await pedir('POST', '/tandas', { miembros: grupoT.miembros, layout: armada.tanda.layout });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    tandaId = r.body.tanda.id;
+    assert.equal(r.body.tanda.chapasDespues, 3);
+    const o = (await pedir('GET', `/ordenes/${otT1.id}`)).body;
+    assert.equal(o.taller.corte.programas[grupoT.miembros[0].programaId].tanda.id, tandaId);
+    const otra = await pedir('POST', '/tandas', { miembros: grupoT.miembros, layout: armada.tanda.layout });
+    assert.equal(otra.status, 200);
+    assert.equal(otra.body.repetido, true);
+    assert.equal((await pedir('GET', '/tandas')).body.filter((t) => t.estado !== 'deshecha').length, 1);
+  });
+
+  await test('una OT en tanda no se borra ni confirma su chapa por su cuenta', async () => {
+    assert.equal((await pedir('DELETE', `/ordenes/${otT1.id}`)).status, 409);
+    const r = await pedir('PUT', `/ordenes/${otT1.id}/taller`, { tipo: 'confirmar-chapa', programaId: grupoT.miembros[0].programaId, chapaIndice: 0, origen: 'chapa-nueva' });
+    assert.equal(r.status, 400);
+    assert.match(r.body.error, /tanda/);
+  });
+
+  await test('confirmar la chapa de la tanda reparte el material y da de alta la franja una vez', async () => {
+    const cuerpo = { chapaIndice: 2, origen: 'chapa-nueva', lote: 'L1', guardarRetazo: true };
+    const r = await pedir('PUT', `/tandas/${tandaId}/chapa`, cuerpo);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    await pedir('PUT', `/tandas/${tandaId}/chapa`, cuerpo); // respuesta perdida
+    const retazos = (await pedir('GET', '/retazos')).body.filter((x) => x.origen === `TANDA:${tandaId}:2`);
+    assert.equal(retazos.length, 1);
+    const o = (await pedir('GET', `/ordenes/${otT1.id}`)).body;
+    const ct = o.taller.corte.programas[grupoT.miembros[0].programaId].consumoTanda;
+    assert.ok(ct.confirmadas <= 1 && ct.chapas >= 1);
+  });
+
+  await test('con chapa confirmada la tanda ya no se deshace', async () => {
+    const r = await pedir('DELETE', `/tandas/${tandaId}`);
+    assert.equal(r.status, 409);
+  });
+
 } finally {
   await new Promise((ok) => servidor.close(ok));
   fs.rmSync(dirTmp, { recursive: true, force: true });
