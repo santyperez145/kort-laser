@@ -284,7 +284,10 @@ export function tiempoCortePieza(shape, material, espesor, machine = DEFAULT_MAC
     contornos.push({ longitud: r.longitud, tiempo: r.tiempo, vMedia: r.longitud / Math.max(r.tiempo, 1e-6) });
   }
 
-  const nPiercings = 1 + (shape.holes || []).length;
+  // Una perforación por contorno, de TODAS las partes. Contaba sólo
+  // `1 + shape.holes`: en un cartel de letras sueltas cobraba una sola
+  // perforación y una sola entrada para todas las letras (invariante 5).
+  const nPiercings = partesDe(shape).reduce((n, parte) => n + 1 + (parte.holes || []).length, 0);
   const largoEntrada = (machine.entradaMM || 4) * nPiercings;
   const tEntradas = largoEntrada / Math.max(vMax * (machine.factorEntrada || 0.6), 1);
 

@@ -12,10 +12,6 @@ Argentina** (agosto 2026). Todos los datos y sus fuentes están documentados en
 > **Antes de cotizar en serio, leé [ROADMAP.md → Paso 0](ROADMAP.md).** El
 > sistema calcula bien, pero los datos de entrada todavía son de referencia.
 > Media hora de carga los convierte en los tuyos.
->
-> Y una limitación conocida: **el nesting es por ítem, no por presupuesto.** Si
-> cotizás varias piezas del mismo material, el número de chapas que informa es
-> mayor al real. Está medido y explicado en el roadmap.
 
 Funciona **sin internet** y arranca con doble clic. Los datos viven en una base
 SQLite dentro de esta carpeta.
@@ -118,16 +114,27 @@ mientras escribís.
 
 Una pieza puede entrar de dos maneras:
 
-- **＋ Biblioteca** — elegís una de las 17 piezas paramétricas y ponés las medidas.
-  El sistema genera la geometría, el desarrollo plegado, el 3D y el DXF.
+- **＋ Biblioteca** — elegís una de las 32 familias paramétricas (362 medidas
+  de catálogo) y ponés las medidas. El sistema genera la geometría, el
+  desarrollo plegado, el 3D y el DXF.
 - **⤒ Importar DXF** — arrastrás el archivo que te mandó el cliente y en segundos
-  tenés el precio. Si el archivo trae varias piezas, las separa y las podés
-  cotizar juntas o por separado.
+  tenés el precio. Si el dibujo trae varios contornos sueltos, **por defecto se
+  respeta como una sola pieza** (un cartel, un juego que se entrega armado) y
+  separarlo en piezas independientes es una decisión tuya en el mismo diálogo.
+- **Importar plano** — una foto, un escaneo o un PDF del CAD. La foto se escala
+  marcando una cota conocida; el PDF vectorial sale con la medida exacta.
 
 De ahí salen, con un clic: el **PDF del presupuesto**, la **orden de trabajo**
 para el taller, el **DXF de la pieza** y el **DXF del nesting**.
 
 ### La biblioteca de piezas
+
+32 familias paramétricas en siete categorías: chapa plana, plegado, cajas,
+mecánica, calderería, decoración y estanterías/racks. Sobre ellas hay un
+catálogo de 330 medidas normalizadas (bridas DIN 2576, caños en pulgadas,
+bandejas IEC, rack 19″) que se construyen todas en los tests.
+
+Algunas de las que más se usan:
 
 | Categoría | Piezas |
 |---|---|
@@ -136,6 +143,8 @@ para el taller, el **DXF de la pieza** y el **DXF del nesting**.
 | Cajas | Bandeja/caja abierta, tapa con pestañas |
 | Calderería | Desarrollo de cono truncado, virola cilíndrica, codo segmentado por gajos |
 | Mecánica | Engranaje recto con perfil de involuta |
+| Decoración | Paneles calados con motivo repartido y ligamento controlado |
+| Estanterías | Parantes y ménsulas con paso de ranura compartido |
 
 Los tres desarrollos de calderería son los que más tiempo ahorran: dibujar a mano
 el sector de un cono truncado o los gajos de un codo lleva media hora y sale mal
@@ -203,8 +212,8 @@ cliente en ese momento casi no aumenta el costo de material.
   `GRABADO`, `COTAS`, `TEXTO`.
 - **Lectura**: LINE, CIRCLE, ARC, LWPOLYLINE con bulge, POLYLINE/VERTEX, ELLIPSE,
   SPLINE (evaluación B-spline real) y bloques INSERT anidados. Encadena los
-  segmentos, detecta qué contorno está dentro de cuál, separa piezas
-  independientes, convierte pulgadas a milímetros y avisa de contornos abiertos o
+  segmentos, detecta qué contorno está dentro de cuál, ofrece separar piezas
+  independientes (sin hacerlo de oficio), convierte pulgadas a milímetros y avisa de contornos abiertos o
   agujeros más chicos que el espesor.
 
 ---
@@ -237,44 +246,47 @@ calibrados; las tablas técnicas viejas se reemplazan por las nuevas por gas.
 
 | Librería | Para qué |
 |---|---|
+| `express`, `helmet`, `zod` | Servidor, cabeceras de seguridad y validación de lo que entra |
 | `node-sqlite3-wasm` | La base de datos |
-| `three` | Visor 3D con WebGL: buffer de profundidad, luces y sombras |
-| `chart.js` | Los gráficos del panel |
+| `react`, `vite`, `tailwind`, Radix | La interfaz |
+| `konva`, `three` + react-three-fiber | Visor 2D y visor 3D |
+| `recharts` | Los gráficos |
+| `pdfjs-dist` | Leer PDF escaneados de planos, en esta máquina |
 
-El resto (motor de corte, plegado, nesting, DXF, PDF) es código propio sin
-dependencias.
+El motor de cálculo (`src/core/`: corte, plegado, nesting, DXF, PDF, precios)
+es código propio **sin dependencias**: corre igual en el navegador y en Node.
 
 ---
 
 ## Archivos
 
 ```
-Proyecto Kort Laser/
+kort-laser/
 ├─ INICIAR.bat          arranque por doble clic
-├─ server.js            servidor HTTP + API
+├─ server.js            servidor HTTP + API (Express + Helmet + Zod)
 ├─ data/
 │  ├─ kort.db             TODOS TUS DATOS
 │  ├─ backups/            copia diaria del .db (últimas 30)
-│  └─ legado/             los .json de la versión anterior, ya importados
+│  ├─ clave-taller.txt    clave para entrar desde otra PC de la red
+│  └─ casos-reales/       (opcional) banco de trabajos reales, no se sube
 ├─ salidas/             PDF y DXF generados, por carpeta
 ├─ docs/PRECIOS.md      de dónde sale cada número, con su nivel de confianza
-├─ src/core/            motor de cálculo
+├─ app/                 interfaz (React + Vite); se compila a web-dist/
+├─ src/core/            motor de cálculo, sin dependencias (47 módulos)
 │  ├─ geometry.js         geometría exacta (área y bbox con arcos reales)
 │  ├─ materials.js        materiales y tablas de corte POR GAS, a 3 kW
-│  ├─ costos.js           estructura, tarifas EDELAR, escala UOM
 │  ├─ cutting.js          simulador de tiempo de corte
 │  ├─ bending.js          desarrollo, matriz V, tonelaje, validaciones
-│  ├─ nesting.js          anidado rectangular y por forma real
+│  ├─ nesting.js          anidado por forma real, por presupuesto
 │  ├─ pricing.js          motor de precios
-│  ├─ library.js          las 17 piezas paramétricas
-│  ├─ mesh3d.js           modelo 3D
-│  ├─ dxf-write.js        escritor DXF
-│  ├─ dxf-read.js         lector DXF
-│  ├─ pdf.js              generador de PDF
-│  └─ quote-pdf.js        maquetado del presupuesto y la OT
-├─ src/server/db.js     esquema SQLite, migraciones y consultas
-├─ web/                 interfaz
-└─ tests/run.js         86 verificaciones del núcleo
+│  ├─ library.js          las familias paramétricas
+│  ├─ dxf-read.js / dxf-write.js   lector y escritor DXF
+│  ├─ produccion.js       plan de producción que hereda la OT
+│  ├─ calibracion.js      corrección del tiempo con lo medido en el taller
+│  └─ …                   costos, retazos, calidad, telemetría, vigencia, etc.
+├─ src/server/          base SQLite y control de acceso
+├─ scripts/             puente y simulador de máquina (telemetría)
+└─ tests/               ver "Verificar que todo sigue bien"
 ```
 
 **Respaldo**: el sistema copia el `.db` una vez por día en `data/backups`. Si vas
@@ -286,13 +298,20 @@ te llevás todo, historial de precios incluido, en un solo archivo.
 ## Verificar que todo sigue bien
 
 ```bash
-node tests/run.js
+npm test             # núcleo + API + banco de casos (cualquier Node, sin navegador)
+npm run test:e2e     # la interfaz en un navegador real (necesita npm run build)
 ```
 
-Corre 86 verificaciones sobre geometría, tiempos de corte, gases, plegado,
-nesting, DXF de ida y vuelta, costos reales, precios y PDF. Deja dos muestras en
-`tests/` para abrir y mirar. Si tocaste algo del núcleo, corré esto antes de
-seguir usándolo para cotizar.
+| Suite | Qué prueba |
+|---|---|
+| `tests/run.js` | El núcleo: geometría, tiempos de corte, gases, plegado, nesting, DXF de ida y vuelta, costos, precios y PDF. Cerca de 480 verificaciones. |
+| `tests/api.js` | El servidor de verdad sobre una base temporal: guardados, aprobación → OT, retazos, taller, calidad, archivos, telemetría y respaldo. |
+| `tests/banco.js` | Trabajos completos desde el DXF contra una foto guardada. Ver [tests/casos/README.md](tests/casos/README.md). |
+| `tests/e2e.js` | Chromium sobre la interfaz compilada: todas las vistas, cotizar, importar DXF, guardar, pasar a producción y restaurar un respaldo. La primera vez en una PC: `npx playwright install chromium`. |
+
+Ninguna toca `data/` ni `salidas/`: trabajan en carpetas temporales. Si
+tocaste algo del núcleo, corré `npm test` antes de seguir usándolo para
+cotizar.
 
 Entre otras cosas, los tests verifican que **no se pueda cotizar lo que la
 máquina no puede cortar**: pedir inoxidable de 20 mm con una fuente de 3 kW

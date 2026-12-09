@@ -45,9 +45,10 @@ const BANCOS = [
 const ACTUALIZAR = process.argv.includes('--actualizar');
 
 /* Tolerancia de regresión. El cálculo es determinístico; el margen sólo
-   absorbe redondeos de coma flotante entre versiones de Node. Un cambio de
-   verdad mueve bastante más que esto. */
-const TOLERANCIA = 0.005;
+   absorbe redondeos de coma flotante. Tiene que ser chica: con 0,5 % pasó
+   sin aviso que un cartel de dos letras se cotizaba con una perforación de
+   menos (+0,2 % de costo en ese caso, mucho más en un cartel de veinte). */
+const TOLERANCIA = 0.0001;
 /* Desvío contra un trabajo real a partir del cual se marca. No falla: avisa. */
 const DESVIO_REAL = 0.15;
 

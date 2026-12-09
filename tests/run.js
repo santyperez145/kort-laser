@@ -3760,6 +3760,20 @@ test('una placa lisa que se entrega tal cual sigue yendo al láser', () => {
 });
 
 /* ================================================================== */
+test('una pieza multiparte perfora una vez por contorno de CADA parte', () => {
+  /* Un cartel de dos letras sueltas, una con agujero: tres contornos, tres
+     perforaciones. Contar sólo los agujeros de la pieza "principal" cobraba
+     una perforación y una entrada por todo el cartel. */
+  const sh = makeShapeMulti([
+    { outer: rect(0, 0, 100, 100), holes: [] },
+    { outer: rect(200, 0, 100, 100), holes: [circle(250, 50, 20)] },
+  ]);
+  const acero = findMaterial(DEFAULT_MATERIALS, 'acero-sae1010');
+  const t = tiempoCortePieza(sh, acero, 2);
+  assert.equal(t.piercings, 3);
+  assert.equal(t.piercings, shapePiercings(sh), 'corte y geometría cuentan lo mismo');
+});
+
 grupo('Segmentación de piezas mayores que la mesa');
 
 test('una pieza que ya entra en la mesa devuelve el mismo formato que una segmentada', () => {
