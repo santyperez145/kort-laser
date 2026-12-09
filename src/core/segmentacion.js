@@ -88,7 +88,7 @@ export function segmentarPieza(shape,opts={}) {
   const util=capacidad-2*margen-2*profundidad;
   if(util<=0)return{error:'El margen y la junta dejan la mesa sin longitud útil.',errores,avisos,segmentos:[]};
   const cantidad=Math.max(1,Math.ceil(largo/util));
-  if(cantidad===1)return{error:null,errores,avisos:[{nivel:'info',msg:'La pieza ya entra en la mesa; no necesita segmentarse.'}],segmentos:[shape],cantidad:1,eje:eje===0?'x':'y',juntas:[]};
+  if(cantidad===1)return{error:null,errores,avisos:[{nivel:'info',msg:'La pieza ya entra en la mesa; no necesita segmentarse.'}],segmentos:[shape],cantidad:1,eje:eje===0?'x':'y',juntas:[],instrucciones:[]};
   const min=eje===0?bb.minX:bb.minY,max=eje===0?bb.maxX:bb.maxY;
   const otro=eje===0?1:0,desde=otro===0?bb.minX:bb.minY,hasta=otro===0?bb.maxX:bb.maxY;
   const paso=clamp(Number(opts.paso)||Math.max(45,18*espesor),30,180);

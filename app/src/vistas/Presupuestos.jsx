@@ -132,6 +132,8 @@ export function VistaPresupuestos() {
       const detalle = n ? ` · ${n} unidad${n === 1 ? '' : 'es'} de retazo reservada${n === 1 ? '' : 's'}` : '';
       toast.success(`Orden ${ot.numero} creada${detalle}`);
       recargar();
+      // La OT nueva tiene que estar en Producción al entrar, no 30 s después.
+      qc.invalidateQueries({ queryKey: ['ordenes'] });
     } catch (e) {
       toast.error('No se pudo aprobar: ' + e.message);
     }

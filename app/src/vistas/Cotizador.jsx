@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { FilePlus2 } from 'lucide-react';
@@ -394,6 +394,7 @@ export function VistaCotizador() {
   }, [materiales, id, setParams]);
 
   /* ---------------- Guardado ---------------- */
+  const qc = useQueryClient();
   const guardar = useCallback(async () => {
     if (!coti) return toast.error('No hay nada para guardar');
 
@@ -480,10 +481,14 @@ export function VistaCotizador() {
         olvidarBorrador();
         toast.success(`Presupuesto ${nuevo.numero} guardado`);
       }
+      // Las listas de Presupuestos, Panel y Clientes tienen 30 s de caché: sin
+      // esto, el presupuesto recién guardado no aparecía al ir a la lista y
+      // parecía que no se había guardado.
+      qc.invalidateQueries({ queryKey: ['presupuestos'] });
     } catch (e) {
       toast.error('No se pudo guardar: ' + e.message);
     }
-  }, [doc, coti, resueltos, ctx, clientes, recargarClientes, actualizarDoc]);
+  }, [doc, coti, resueltos, ctx, clientes, recargarClientes, actualizarDoc, qc]);
 
   const valor = useMemo(
     () => ({

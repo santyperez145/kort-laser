@@ -1,0 +1,230 @@
+/**
+ * KORT - Flujos críticos de la interfaz, en un navegador de verdad
+ *
+ * Levanta el servidor sobre una carpeta temporal, abre el bundle compilado
+ * (`web-dist/`) en Chromium y recorre lo que se hace en el mostrador y en el
+ * taller: cotizar, importar un DXF, guardar, pasar a producción y restaurar
+ * un respaldo. Se prueba con el navegador y no con un DOM simulado porque el
+ * cotizador dibuja en canvas (Konva, three) y eso en jsdom no existe: habría
+ * que mockear justo lo que se quiere ver andando.
+ *
+ *   npm run build          (la interfaz tiene que estar compilada)
+ *   npm run test:e2e
+ *
+ * La primera vez en una máquina nueva hace falta el navegador de Playwright:
+ *   npx playwright install chromium
+ * Si ya hay un Chromium instalado, se puede usar con KORT_CHROMIUM=/ruta.
+ *
+ * No entra en `npm test` a propósito: el núcleo y la API tienen que poder
+ * correr en cualquier PC del taller, con o sin navegador de pruebas.
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { generarDXF } from '../src/core/dxf-write.js';
+import { makeShape, rect, circle } from '../src/core/geometry.js';
+
+const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+if (!fs.existsSync(path.join(RAIZ, 'web-dist', 'index.html'))) {
+  console.error('\n  Falta compilar la interfaz: corré  npm run build  y volvé a probar.\n');
+  process.exit(1);
+}
+
+let chromium;
+try {
+  ({ chromium } = await import('playwright'));
+} catch {
+  console.error('\n  Falta Playwright: corré  npm install  (y la primera vez  npx playwright install chromium).\n');
+  process.exit(1);
+}
+
+const dirTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kort-e2e-'));
+process.env.KORT_DATA_DIR = path.join(dirTmp, 'data');
+process.env.KORT_SALIDAS_DIR = path.join(dirTmp, 'salidas');
+fs.mkdirSync(process.env.KORT_DATA_DIR, { recursive: true });
+
+const { default: app } = await import('../server.js');
+const servidor = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
+const URL_APP = `http://127.0.0.1:${servidor.address().port}/`;
+const api = async (ruta, init) => (await fetch(URL_APP + 'api/' + ruta, init)).json();
+
+const navegador = await chromium.launch(process.env.KORT_CHROMIUM ? { executablePath: process.env.KORT_CHROMIUM } : {});
+const pagina = await navegador.newPage({ viewport: { width: 1440, height: 900 } });
+pagina.setDefaultTimeout(15000);
+
+/* Un error de JavaScript o un 500 de la API es un fallo aunque la pantalla
+   "se vea bien": así se escondió durante meses que restaurar un respaldo no
+   andaba. Se juntan acá y cada test verifica que no haya nuevos. */
+const erroresPagina = [];
+pagina.on('pageerror', (e) => erroresPagina.push('JS: ' + e.message));
+pagina.on('console', (m) => { if (m.type() === 'error') erroresPagina.push('consola: ' + m.text()); });
+pagina.on('response', (r) => { if (r.status() >= 500) erroresPagina.push(`HTTP ${r.status()} ${r.url()}`); });
+
+let ok = 0;
+let fallos = 0;
+const errores = [];
+
+async function test(nombre, fn) {
+  erroresPagina.length = 0;
+  try {
+    await fn();
+    assert.deepEqual(erroresPagina, [], 'la página tiró errores');
+    ok++;
+    console.log(`  \x1b[32m✓\x1b[0m ${nombre}`);
+  } catch (e) {
+    fallos++;
+    errores.push({ nombre, e });
+    console.log(`  \x1b[31m✗\x1b[0m ${nombre}`);
+    console.log(`      ${e.message.split('\n')[0]}`);
+    const archivo = path.join(dirTmp, '..', `kort-e2e-${nombre.replace(/[^\w]+/g, '_').slice(0, 50)}.png`);
+    await pagina.screenshot({ path: archivo }).catch(() => {});
+    console.log(`      captura: ${archivo}`);
+  }
+}
+
+function grupo(t) {
+  console.log(`\n\x1b[1m${t}\x1b[0m`);
+}
+
+async function ir(ruta) {
+  await pagina.goto(URL_APP + '#' + ruta);
+  await pagina.locator('main').waitFor();
+}
+
+/** El toast de sonner: la única confirmación visible de que algo se guardó. */
+async function esperarAviso(texto) {
+  await pagina.locator('[data-sonner-toast]').filter({ hasText: texto }).first().waitFor();
+}
+
+/**
+ * El input que va debajo de una etiqueta de `Campo`. No se usa getByLabel
+ * porque `Campo` no asocia la etiqueta con el control (no hay htmlFor): para
+ * Playwright, y para un lector de pantalla, el campo no tiene nombre.
+ */
+const campo = (etiqueta) => pagina.locator(
+  `xpath=//label[normalize-space(.)="${etiqueta}"]/following-sibling::*[1]/descendant-or-self::*[self::input or self::textarea][1]`
+).first();
+
+/** "$ 12.000" → 12000 */
+const pesos = (s) => Number(String(s).replace(/[^\d,]/g, '').replace(',', '.'));
+
+try {
+  /* ================================================================== */
+  grupo('Todas las vistas abren');
+
+  const VISTAS = ['/', '/cotizador', '/plegado', '/tarifario', '/presupuestos', '/ordenes', '/clientes',
+    '/materiales', '/stock', '/maquina-en-vivo', '/maquinas', '/costos', '/config'];
+  for (const ruta of VISTAS) {
+    await test(`${ruta} se dibuja sin errores`, async () => {
+      await ir(ruta);
+      await pagina.waitForTimeout(400);
+      const texto = (await pagina.locator('main').innerText()).trim();
+      assert.ok(texto.length > 40, 'la vista quedó vacía');
+    });
+  }
+
+  /* ================================================================== */
+  grupo('Cotizador');
+
+  const subtotal = () => pagina.getByText('Subtotal del ítem').locator('xpath=..').innerText().then(pesos);
+
+  await test('arranca con una pieza cotizada y un precio mayor a cero', async () => {
+    await ir('/cotizador');
+    await pagina.getByText('Subtotal del ítem').waitFor();
+    assert.ok((await subtotal()) > 0);
+  });
+
+  await test('subir la cantidad sube el subtotal y baja el unitario', async () => {
+    const unitario = async () => pesos(await pagina.getByText(/c\/u$/).first().innerText());
+    const antes = { sub: await subtotal(), uni: await unitario() };
+    await campo('Cantidad').fill('10');
+    await pagina.waitForTimeout(800);
+    const despues = { sub: await subtotal(), uni: await unitario() };
+    assert.ok(despues.sub > antes.sub, `subtotal ${antes.sub} → ${despues.sub}`);
+    assert.ok(despues.uni < antes.uni, `la puesta a punto se reparte: unitario ${antes.uni} → ${despues.uni}`);
+  });
+
+  await test('importar un DXF agrega la pieza con su medida real', async () => {
+    const dxf = generarDXF([makeShape(rect(0, 0, 320, 180), [circle(40, 40, 8), circle(280, 140, 8)])]);
+    const archivo = path.join(dirTmp, 'placa-cliente.dxf');
+    fs.writeFileSync(archivo, dxf);
+    await pagina.getByRole('button', { name: 'Importar DXF' }).click();
+    await pagina.locator('input[type=file][accept=".dxf"]').setInputFiles(archivo);
+    await pagina.getByRole('button', { name: /pieza|conjunto|importar/i }).filter({ hasNotText: 'Importar DXF' }).last().click();
+    await esperarAviso('importado');
+    await pagina.getByText('320,0 × 180,0 mm').first().waitFor();
+    assert.match(await pagina.locator('main').innerText(), /placa-cliente/);
+  });
+
+  let presupuestoId;
+  await test('guardar crea el presupuesto con plan de producción y el mismo total', async () => {
+    await campo('Nombre / Razón social').fill('Metalúrgica de prueba');
+    await pagina.getByRole('button', { name: 'Guardar presupuesto' }).click();
+    await esperarAviso('guardado');
+    const lista = await api('presupuestos');
+    assert.equal(lista.length, 1);
+    const p = await api('presupuestos/' + lista[0].id);
+    presupuestoId = p.id;
+    assert.equal(p.items.length, 2);
+    assert.ok(p.resumen.total > 0);
+    assert.ok(p.planProduccion?.programas?.length >= 1, 'sin plan de producción la OT no sabe qué cortar');
+    assert.ok(p.requerimientosChapa?.length >= 1);
+    // El DXF original del cliente se guarda aparte para auditoría.
+    const archivos = await api('archivos');
+    assert.ok(archivos.some((a) => a.nombre.startsWith('planos-clientes/') && a.nombre.endsWith('placa-cliente.dxf')));
+  });
+
+  /* ================================================================== */
+  grupo('Presupuesto → orden de trabajo');
+
+  await test('"Pasar a producción" crea la OT y aparece en la cola del taller', async () => {
+    await ir('/presupuestos');
+    await pagina.getByText('Metalúrgica de prueba').first().waitFor();
+    await pagina.getByTitle('Pasar a producción').first().click();
+    await esperarAviso('creada');
+    const ordenes = await api('ordenes');
+    assert.equal(ordenes.length, 1);
+    assert.equal(ordenes[0].presupuestoId, presupuestoId);
+    assert.equal((await api('presupuestos/' + presupuestoId)).estado, 'aprobado');
+    await ir('/ordenes');
+    await pagina.getByText('Metalúrgica de prueba').first().waitFor();
+  });
+
+  /* ================================================================== */
+  grupo('Respaldo');
+
+  await test('restaurar un respaldo desde Configuración funciona', async () => {
+    const respaldo = await api('respaldo');
+    const archivo = path.join(dirTmp, 'respaldo.json');
+    fs.writeFileSync(archivo, JSON.stringify(respaldo));
+    await ir('/config');
+    await pagina.getByRole('tab', { name: /Respaldo/ }).click();
+    await pagina.locator('input[type=file]').first().setInputFiles(archivo);
+    await esperarAviso('Respaldo restaurado');
+    assert.equal((await api('presupuestos')).length, 1);
+    assert.equal((await api('ordenes')).length, 1);
+  });
+} finally {
+  await navegador.close();
+  await new Promise((ok) => servidor.close(ok));
+  fs.rmSync(dirTmp, { recursive: true, force: true });
+}
+
+/* ================================================================== */
+
+console.log(`\n${'─'.repeat(54)}`);
+if (fallos === 0) {
+  console.log(`\x1b[32m\x1b[1m  ${ok} flujos de interfaz superados.\x1b[0m\n`);
+  process.exit(0);
+} else {
+  console.log(`\x1b[31m\x1b[1m  ${fallos} fallo(s) de ${ok + fallos} flujos de interfaz\x1b[0m\n`);
+  for (const { nombre, e } of errores) {
+    console.log(`\x1b[31m▸ ${nombre}\x1b[0m`);
+    console.log(`  ${e.stack?.split('\n').slice(0, 4).join('\n  ')}\n`);
+  }
+  process.exit(1);
+}

@@ -3755,6 +3755,17 @@ test('una placa lisa que se entrega tal cual sigue yendo al láser', () => {
 /* ================================================================== */
 grupo('Segmentación de piezas mayores que la mesa');
 
+test('una pieza que ya entra en la mesa devuelve el mismo formato que una segmentada', () => {
+  /* La interfaz lee `plan.instrucciones` y `plan.juntas` sin preguntar. Este
+     caso los omitía, y como el diálogo se evalúa aunque esté cerrado, importar
+     un DXF rectangular de líneas dejaba toda la aplicación en negro. */
+  const plan=segmentarPieza(makeShape(rect(0,0,320,180)),{espesor:2,mesa:{w:3000,h:1500}});
+  assert.equal(plan.error,null);
+  assert.equal(plan.segmentos.length,1);
+  assert.ok(Array.isArray(plan.instrucciones));
+  assert.ok(Array.isArray(plan.juntas));
+});
+
 test('divide una placa XXL en segmentos que entran y conservan el área', () => {
   const original=makeShape(rect(0,0,6200,1000));
   const plan=segmentarPieza(original,{espesor:3,mesa:{w:3000,h:1500}});

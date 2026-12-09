@@ -18,7 +18,11 @@ export function SegmentarGrande({ abierto, alCerrar, item, shape, indice }) {
   const laser=usarEstado((s)=>s.maquinas.find((m)=>m.tipo==='laser')||s.maquinas[0]);
   const [cfg,setCfg]=useState({eje:'auto',profundidad:Math.max(6,3*Number(item?.espesor||2)),paso:Math.max(45,18*Number(item?.espesor||2)),margenMesa:15,union:'kort',horasSoldadura:1});
   const mesa=laser?.areaTrabajo||{w:3000,h:1500};
-  const plan=useMemo(()=>shape?segmentarPieza(shape,{...cfg,eje:cfg.eje==='auto'?undefined:cfg.eje,espesor:item?.espesor,mesa}):null,[shape,cfg,item?.espesor,mesa.w,mesa.h]);
+  // Sólo con el diálogo abierto: el componente vive montado en el lienzo y el
+  // JSX de abajo se evalúa aunque el diálogo esté cerrado. Calculándolo siempre,
+  // un DXF rectangular que entra en la mesa (sin `instrucciones`) dejaba la
+  // pantalla en negro apenas se importaba.
+  const plan=useMemo(()=>shape&&abierto?segmentarPieza(shape,{...cfg,eje:cfg.eje==='auto'?undefined:cfg.eje,espesor:item?.espesor,mesa}):null,[shape,abierto,cfg,item?.espesor,mesa.w,mesa.h]);
 
   const confirmar=async (bajarDXF=false)=>{
     if(!plan||plan.error||!plan.segmentos.length)return;
@@ -63,7 +67,7 @@ export function SegmentarGrande({ abierto, alCerrar, item, shape, indice }) {
       <div className="mt-4 flex flex-wrap items-center gap-2"><Insignia tono="verde">{plan.segmentos.length} segmentos</Insignia><Insignia tono="azul">{plan.juntas.length} juntas</Insignia><span className="text-xs text-suave">Mesa {mesa.w} × {mesa.h} mm · encastre {plan.profundidad} mm · paso {Math.round(plan.paso)} mm</span></div>
       <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{plan.segmentos.map((s,i)=><div key={i} className="rounded-xl border border-borde p-2"><img src={miniatura(s,300,190)} className="h-40 w-full rounded-lg bg-white object-contain"/><div className="mt-1 text-xs font-semibold">Segmento {i+1}/{plan.segmentos.length}</div></div>)}</div>
       <Aviso nivel="aviso" className="mt-3"><b>Control de deformación.</b> El encastre posiciona, pero no rigidiza. Presentá y prensá sobre mesa plana; verificá cotas; punteá del centro hacia afuera alternando lados y dejando enfriar. La soldadura final debe seguir una hoja de proceso acorde al uso, material y espesor.</Aviso>
-      <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs text-suave">{plan.instrucciones.map((x,i)=><li key={i}>{x}</li>)}</ol>
+      <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs text-suave">{(plan.instrucciones||[]).map((x,i)=><li key={i}>{x}</li>)}</ol>
     </>}
     <div className="mt-4 flex flex-wrap justify-end gap-2"><Boton onClick={alCerrar}>Cancelar</Boton><Boton tono="neutro" disabled={!plan||!!plan.error} onClick={()=>confirmar(false)}><Puzzle/> Reemplazar por segmentos</Boton><Boton tono="corte" disabled={!plan||!!plan.error} onClick={()=>confirmar(true)}><Download/> Segmentar y generar DXF</Boton></div>
   </ContenidoDialogo></Dialogo>;
