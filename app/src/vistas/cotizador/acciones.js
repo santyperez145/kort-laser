@@ -9,6 +9,7 @@
 
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { usarEstado } from '@/lib/estado';
 import { descargar } from '@/lib/formato';
 import { miniatura } from '@/lib/miniatura';
 import { generarDXF, generarDXFNesting, resumenOrdenDeCorte } from '@core/dxf-write.js';
@@ -76,7 +77,22 @@ export function descargarDXFNesting(item, resuelto, r) {
     api.guardarArchivo(nombre, dxf, 'dxf').catch(() => {});
     if (++n >= 6) break; // no inundar la carpeta de descargas
   }
-  toast.success(`${n} chapa(s) exportada(s) en orden de corte térmico`, { description: textoOrdenDeCorte(resumenOrdenDeCorte(r.nesting.layout[0], { p: shape }, { espesor: item.espesor })) });
+  avisarOrdenYEntradas(n, resumenOrdenDeCorte(r.nesting.layout[0], { p: shape }, { espesor: item.espesor, largoEntrada: largoEntradaLaser() }));
+}
+
+/** El largo de entrada de la fibra, el mismo que cobra el cotizador. */
+export function largoEntradaLaser() {
+  return (usarEstado.getState().maquinas || []).find((m) => m.tipo === 'laser')?.entradaMM || 4;
+}
+
+/** Qué ganó el orden térmico, y si alguna entrada no tiene lugar. */
+export function avisarOrdenYEntradas(n, res) {
+  const titulo = `${n} chapa(s) exportada(s) en orden de corte térmico`;
+  if (res.entradas.sinLugar) {
+    toast.warning(titulo, { description: `${res.entradas.avisos[0].msg} Separá más las piezas o ubicá esas entradas a mano en el CAM.` });
+  } else {
+    toast.success(titulo, { description: textoOrdenDeCorte(res) + (res.entradas.acortadas ? ` ${res.entradas.acortadas} entrada(s) acortadas por falta de lugar.` : '') });
+  }
 }
 
 /** Una línea para el operario: qué ganó el orden térmico en la primera chapa. */

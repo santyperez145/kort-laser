@@ -21,7 +21,7 @@ import { VisorNesting } from '@/componentes/visores/VisorNesting';
 import { gruposCombinables, armarTanda, tandasActivas, puedeDeshacerTanda } from '@core/tandas.js';
 import { retazoSeguroDePrograma } from '@core/produccion.js';
 import { generarDXFNesting, resumenOrdenDeCorte } from '@core/dxf-write.js';
-import { textoOrdenDeCorte } from '../cotizador/acciones';
+import { avisarOrdenYEntradas, largoEntradaLaser } from '../cotizador/acciones';
 import { aplicarMicroUniones } from '@core/micro-uniones.js';
 
 export function usarTandas() {
@@ -125,7 +125,7 @@ export function VistaTanda({ tanda, ordenes, alCerrar }) {
       descargar(nombre, dxf, 'application/dxf');
       api.guardarArchivo(nombre, dxf, 'dxf').catch(() => {});
     }
-    toast.success(`${tanda.layout.length} chapa(s) exportada(s) en orden de corte térmico`, { description: textoOrdenDeCorte(resumenOrdenDeCorte(tanda.layout[0], formas, { espesor: tanda.espesor })) });
+    avisarOrdenYEntradas(tanda.layout.length, resumenOrdenDeCorte(tanda.layout[0], formas, { espesor: tanda.espesor, largoEntrada: largoEntradaLaser() }));
   };
 
   const deshacer = puedeDeshacerTanda(tanda, ordenes);

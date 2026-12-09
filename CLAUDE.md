@@ -570,6 +570,12 @@ por ocupar la máquina, y el aviso es de error.
   calor compara dos órdenes de la misma chapa: no mostrarlo en °C. No toca el
   precio.
 
+- **Las entradas nunca se inventan.** `entradas.js` perfora en el descarte
+  (adentro del agujero, afuera del contorno) y, en una chapa anidada, sin
+  tocar otra pieza. Si no hay lugar devuelve `tipo: null` con el motivo; no
+  "acomoda" la pieza. La capa `ENTRADAS` del DXF no sale por defecto: un CAM
+  que importe todas las capas la cortaría.
+
 - **El DXF de nesting ubica cada pieza con `colocacionDePieza()`**, que vive
   en `nesting.js` al lado del motor. Giraba 90° cualquier pieza con `rot`
   distinto de cero: las que el motor puso a 180° o 270° salían encimadas en

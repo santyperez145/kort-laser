@@ -14,6 +14,7 @@ import { TAU, deg, partesDe, pathBBox, pointInPath, transformShape, transformPat
 import { colocacionDePieza } from './nesting.js';
 import { detectarLineasComunes } from './linea-comun.js';
 import { ordenTermico, evaluarOrden } from './orden-corte.js';
+import { entradasDeChapa } from './entradas.js';
 
 export const CAPAS = {
   CORTE: { nombre: 'CORTE', color: 7 },
@@ -27,6 +28,10 @@ export const CAPAS = {
   // contornos siguen completos en CORTE, así que un CAM que no la use corta
   // dos veces el mismo lugar y las medidas salen igual de bien.
   LINEA_COMUN: { nombre: 'LINEA_COMUN', color: 6 },
+  // Informativa y sólo si se pide: dónde perfora y por dónde entra cada
+  // contorno (entradas.js). Un CAM que importe todas las capas la cortaría,
+  // por eso no sale por defecto.
+  ENTRADAS: { nombre: 'ENTRADAS', color: 30 },
 };
 
 class DxfBuilder {
@@ -300,6 +305,10 @@ export function generarDXF(shapes, opts = {}) {
   }
   for (const g of opts.grabados || []) writePath(b, CAPAS.GRABADO.nombre, g);
   for (const l of opts.lineasComunes || []) entLine(b, CAPAS.LINEA_COMUN.nombre, l.x1, l.y1, l.x2, l.y2);
+  for (const e of Array.isArray(opts.entradas) ? opts.entradas : []) {
+    for (const sg of e.segs || []) writeSeg(b, CAPAS.ENTRADAS.nombre, sg);
+    if (e.perforacion) entCircle(b, CAPAS.ENTRADAS.nombre, e.perforacion[0], e.perforacion[1], 0.5);
+  }
   for (const t of opts.textos || []) entText(b, CAPAS.TEXTO.nombre, t.x, t.y, t.h || 5, t.txt, t.rot || 0);
 
   if (opts.titulo) {
@@ -331,6 +340,9 @@ export function generarDXFNesting(chapaLayout, shapesById, opts = {}) {
     const det = detectarLineasComunes(chapaLayout, { separacion: opts.lineaComun.separacion });
     lineasComunes.push(...det.compartidos);
   }
+  const entradas = opts.entradas === true
+    ? entradasDeChapa(items.map((x) => x.shape), { largo: opts.largoEntrada, espesor: opts.espesor, limites: { w: chapaLayout.w, h: chapaLayout.h } }).entradas
+    : [];
   const dxf = generarDXF(items, {
     ordenCorte: 'termico',
     ...opts,
@@ -340,6 +352,7 @@ export function generarDXFNesting(chapaLayout, shapesById, opts = {}) {
       `Aprovechamiento ${(chapaLayout.aprovechamiento * 100).toFixed(1)} % - ${chapaLayout.piezas.length} piezas` +
       (lineasComunes.length ? ` - Linea comun: ${lineasComunes.length} tramos (capa LINEA_COMUN)` : ''),
     lineasComunes,
+    entradas,
   });
   return dxf;
 }
@@ -354,9 +367,11 @@ export function resumenOrdenDeCorte(chapaLayout, shapesById, opts = {}) {
   for (const p of chapaLayout.piezas) if (shapesById[p.id]) lista.push({ shape: ubicarEnChapa(shapesById[p.id], p), dx: 0, dy: 0 });
   const ops = operacionesDeCorte(lista);
   const dims = { w: chapaLayout.w, h: chapaLayout.h, espesor: opts.espesor };
+  const entradas = entradasDeChapa(lista.map((x) => x.shape), { largo: opts.largoEntrada, espesor: opts.espesor, limites: { w: chapaLayout.w, h: chapaLayout.h } });
   return {
     filas: evaluarOrden(ordenPorFilas(ops), dims),
     termico: evaluarOrden(ordenTermico(ops, dims), dims),
+    entradas: { sinLugar: entradas.sinLugar, acortadas: entradas.acortadas, centro: entradas.centro, avisos: entradas.avisos },
   };
 }
 

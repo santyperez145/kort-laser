@@ -551,13 +551,26 @@ levemente el trabajo de piezas chicas.
 
 **Esfuerzo:** bajo-medio.
 
-### 📋 1.4 Entradas en arco para agujeros chicos
+### ✅ 1.4 Entradas en arco para agujeros chicos
 
-En agujeros de diámetro chico, una entrada recta deja una marca en el canto. Se
-usa entrada en arco tangente. Cambia el tiempo y la calidad; hoy se modela una
-sola entrada recta para todo.
+`src/core/entradas.js`. Se perfora en el descarte y se entra con un tramo
+del largo configurado en la máquina (`entradaMM`), el mismo que ya cobra el
+cotizador, así que ningún precio se mueve.
 
-**Esfuerzo:** bajo.
+- **Agujeros: cuarto de arco tangente**, sobre el arco real (no sobre la
+  cuerda del aplanado) y con la perforación a más del cráter del canto. Un
+  agujero donde no entra el arco se perfora en el centro y se dice; uno más
+  chico que el cráter se avisa: no sale redondo con láser.
+- **Contorno exterior: recta desde afuera, en una esquina** si se puede.
+- **En la chapa anidada** cada entrada exterior busca un lugar que no toque
+  otra pieza ni salga de la chapa; si no hay, se acorta, y si ni así entra,
+  se avisa al exportar ("separá más las piezas o ubicala a mano en el CAM").
+- La capa `ENTRADAS` del DXF es informativa y sólo sale si se pide
+  (`entradas: true`): un CAM que importe todas las capas la cortaría.
+
+🟡 El radio del cráter (0,5 mm + 0,2 × espesor) es una estimación: hay que
+medirlo en la fibra del taller. Pendiente: que el tiempo de la entrada en
+arco salga de su largo real en vez de `entradaMM` fijo.
 
 ---
 

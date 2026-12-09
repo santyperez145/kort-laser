@@ -6570,6 +6570,73 @@ test('el DXF de nesting sale en orden térmico sin perder ni repetir contornos',
 });
 
 /* ================================================================== */
+grupo('Entradas: dónde perfora y por dónde entra');
+
+const EN = await import('../src/core/entradas.js');
+const { segStart: inicioSeg, segEnd: finSeg } = await import('../src/core/geometry.js');
+
+test('un agujero entra en arco tangente, perforando adentro del descarte', () => {
+  const pieza = makeShape(rect(0, 0, 150, 100), [circle(40, 50, 6)]);
+  const [ag] = EN.entradasDePieza(pieza, { largo: 4, espesor: 2 });
+  assert.equal(ag.tipo, 'arco');
+  // El arco va de la perforación al contorno, y llega TANGENTE: el radio en
+  // el punto de llegada es perpendicular al radio del agujero
+  const [px, py] = inicioSeg(ag.segs[0]);
+  const [sx, sy] = finSeg(ag.segs[0]);
+  cerca(px, ag.perforacion[0], 1e-6); cerca(py, ag.perforacion[1], 1e-6);
+  cerca(Math.hypot(sx - 40, sy - 50), 6, 0.01);
+  const s = ag.segs[0];
+  const radioArco = [sx - s.cx, sy - s.cy];
+  const radioAgujero = [sx - 40, sy - 50];
+  const cruz = radioArco[0] * radioAgujero[1] - radioArco[1] * radioAgujero[0];
+  assert.ok(Math.abs(cruz) < 1e-3 * 6 * s.r, 'llega tangente');
+  // La perforación queda a más del cráter del canto
+  assert.ok(Math.hypot(px - 40, py - 50) <= 6 - EN.radioCrater(2));
+});
+
+test('un agujero más chico que la entrada se perfora en el centro; uno menor que el cráter se avisa', () => {
+  const chico = EN.entradaDeContorno(circle(0, 0, 1.5), { interior: true, largo: 4, espesor: 2 });
+  assert.equal(chico.tipo, 'centro');
+  assert.match(chico.aviso, /centro/);
+  const imposible = EN.entradaDeContorno(circle(0, 0, 0.5), { interior: true, largo: 4, espesor: 2 });
+  assert.equal(imposible.tipo, null);
+  assert.match(imposible.aviso, /cráter/);
+});
+
+test('el contorno exterior entra desde afuera, por una esquina', () => {
+  const pieza = makeShape(rect(10, 10, 100, 60));
+  const e = EN.entradasDePieza(pieza, { largo: 4, espesor: 2 }).find((x) => !x.interior);
+  assert.equal(e.tipo, 'recta');
+  assert.equal(e.esquina, true);
+  cerca(e.largo, 4, 1e-9);
+  assert.ok(e.perforacion[0] < 10 && e.perforacion[1] < 10, 'perfora afuera de la pieza');
+});
+
+test('en una chapa apretada, la entrada que no tiene lugar se dice, no se inventa', () => {
+  // Grilla de 3 × 3 a 1 mm: la pieza del medio no tiene dónde perforar
+  const piezas = [];
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) piezas.push(makeShape(rect(i * 101, j * 101, 100, 100)));
+  const r = EN.entradasDeChapa(piezas, { largo: 4, espesor: 2, limites: { w: 302, h: 302 } });
+  const medio = r.entradas.find((e) => e.pieza === 4 && !e.interior);
+  assert.equal(medio.tipo, null);
+  assert.ok(r.sinLugar >= 1);
+  assert.equal(r.avisos[0].nivel, 'error');
+  // Con 5 mm de separación todas tienen lugar
+  const holgadas = [];
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) holgadas.push(makeShape(rect(10 + i * 105, 10 + j * 105, 100, 100)));
+  assert.equal(EN.entradasDeChapa(holgadas, { largo: 4, espesor: 2, limites: { w: 330, h: 330 } }).sinLugar, 0);
+});
+
+test('la capa ENTRADAS sale sólo si se pide', () => {
+  const r = nest([{ id: 'p', nombre: 'p', w: 150, h: 100, cantidad: 6, shape: PLACA_OC }], { w: 1000, h: 600 }, OPTS_B);
+  const sin = DW.generarDXFNesting(r.chapas[0], { p: PLACA_OC }, { espesor: 2 });
+  const con = DW.generarDXFNesting(r.chapas[0], { p: PLACA_OC }, { espesor: 2, entradas: true });
+  assert.equal(/\nENTRADAS\r?\n/.test(sin.split('ENTITIES')[1]), false);
+  assert.equal(/\nENTRADAS\r?\n/.test(con.split('ENTITIES')[1]), true);
+  assert.equal(DW.resumenOrdenDeCorte(r.chapas[0], { p: PLACA_OC }, { espesor: 2 }).entradas.sinLugar, 0);
+});
+
+/* ================================================================== */
 grupo('Tandas: varias OT en la misma chapa');
 
 const T = await import('../src/core/tandas.js');
