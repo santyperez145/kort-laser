@@ -501,6 +501,14 @@ por ocupar la máquina, y el aviso es de error.
   30 % más corta que la pedida. Hay un test que verifica las cuatro esquinas
   contra el radio útil.
 
+- **La separación del nesting por forma real va en los CUATRO sentidos.**
+  `perfilar()` dilataba sólo las columnas: las piezas quedaban a 5 mm de
+  costado y apoyadas una sobre otra con luz cero (filas de placas de 200 mm
+  cada 200 mm). Prometía piezas que con la luz real no entran y el DXF las
+  mandaba pegadas. Ahora el perfil también se corre media separación arriba y
+  abajo, y `gapPx` va con `ceil`. Hay un test que mide la distancia real
+  entre contornos.
+
 - **El DXF de nesting ubica cada pieza con `colocacionDePieza()`**, que vive
   en `nesting.js` al lado del motor. Giraba 90° cualquier pieza con `rot`
   distinto de cero: las que el motor puso a 180° o 270° salían encimadas en
@@ -712,7 +720,33 @@ nueva se contrasta con el flujo integral comercial → ingeniería → material 
 producción → calidad → entrega, y con referentes industriales oficiales.
 
 La conexión de máquina es **sólo lectura** hasta tener controlador y protocolo
-confirmados. `telemetria.js` es el contrato canónico; ningún adaptador mete su
+confirmados.
+
+### La pasarela de máquina (`scripts/puente-maquina.js` + `scripts/pasarela/`)
+
+- **Adaptadores** en `pasarela/adaptadores/`. Sólo `modbus-tcp` está
+  implementado; `opcua` y `mtconnect` tiran un error que dice qué falta
+  (modelo de control, endpoint, nodos). No escribirlos contra un servidor
+  imaginario. Un test recorre TODA la carpeta y falla si aparece un código de
+  escritura Modbus (5, 6, 15, 16).
+- **Cola en disco** (`pasarela/cola.js`): JSONL + archivo de desplazamiento.
+  Si KORT no responde, las muestras esperan con su hora de LECTURA y salen en
+  orden FIFO por `POST /api/telemetria/lote`. Cada muestra lleva `id`; el
+  servidor ignora repetidos (índice único `maquina_id + muestra_id`), así que
+  reenviar un lote cuya respuesta se perdió no duplica minutos. Con la cola
+  llena se tiran las más viejas y se cuentan.
+- **El lote no se rechaza entero por una muestra inválida**: si se rechazara,
+  la pasarela reintentaría la misma basura para siempre.
+- `src/core/actividad-maquina.js` saca episodios, paradas, alarmas con
+  principio y fin, y horas de haz. ⚠️ **Un hueco de señal es `sin-senal`,
+  nunca el último estado conocido.** ⚠️ Horas de haz: contador de la fuente >
+  potencia muestreada > estado (marcado como COTA SUPERIOR, incluye rápidos).
+  Un salto del contador mayor que el tiempo transcurrido (palabras invertidas)
+  se descarta y se cuenta; uno que baja es un reinicio. La resolución sale del
+  menor salto creíble (≤ 1 h): un contador de horas enteras pasa de 1203 a
+  1204 en un segundo y eso es legítimo.
+- `tests/run.js` → `test()` **espera las promesas**. Antes no lo hacía y un
+  test de PDF fallaba sin que nadie se enterara. `telemetria.js` es el contrato canónico; ningún adaptador mete su
 dialecto en la UI. No llamar OEE a disponibilidad: faltan rendimiento contra
 ciclo ideal y calidad medida. La IA sugiere con fuente/confianza y siempre pasa
 por validadores determinísticos antes de afectar precio o fabricación.

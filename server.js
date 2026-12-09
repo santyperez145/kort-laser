@@ -31,6 +31,7 @@ import {
   reservarRetazos,
 } from './src/core/retazos.js';
 import { normalizarMuestra, resumirTelemetria, serieTelemetria, recorridoCabezal } from './src/core/telemetria.js';
+import { actividadMaquina } from './src/core/actividad-maquina.js';
 import { aplicarEventoTaller } from './src/core/produccion.js';
 import { aplicarEventoCalidad } from './src/core/calidad.js';
 import {
@@ -101,6 +102,7 @@ const lecturaOpcional = (esquema) => z.preprocess(
 );
 
 const esquemaTelemetria = z.object({
+  id: z.string().min(1).max(80).optional(),
   maquinaId: z.string().min(1).max(80).optional(),
   fecha: z.string().datetime().optional(),
   estado: z.enum(['apagada', 'inactiva', 'preparando', 'produciendo', 'pausada', 'alarma']),
@@ -275,7 +277,7 @@ api.post('/acceso', (req, res) => {
 // La telemetría tiene su propio control por token de máquina (más abajo): el
 // puente no es un navegador y no maneja cookies.
 api.use((req, res, siguiente) => {
-  if (req.method === 'POST' && req.path === '/telemetria') return siguiente();
+  if (req.method === 'POST' && (req.path === '/telemetria' || req.path === '/telemetria/lote')) return siguiente();
   return exigirAcceso(req, res, siguiente);
 });
 
@@ -781,23 +783,50 @@ api.get('/telemetria', (req, res) => {
        cabezal nunca pasó. Se acota el recorrido a lo último porque dibujar
        ocho horas de trazo tapa la pantalla y no se ve nada. */
     recorrido: recorridoCabezal(muestras.slice(-2000)),
+    // Paradas, alarmas como episodios, huecos de señal y horas de haz.
+    actividad: actividadMaquina(muestras),
     contrato: 'kort.telemetria.v2',
   });
 });
 
-api.post('/telemetria', (req, res) => {
+/** Sin token sólo escucha a la pasarela instalada en esta PC. Abrir una
+    entrada anónima en la LAN permitiría falsificar alarmas y métricas de
+    producción. `req.esLocal` mira también el Host, así que una página con DNS
+    rebinding tampoco puede inventar telemetría desde el navegador de esta PC. */
+function origenTelemetriaValido(req) {
   const tokenConfigurado = process.env.KORT_MACHINE_TOKEN || '';
   const tokenRecibido = String(req.get('X-KORT-Machine-Token') || '');
-  // Sin token sólo escucha al puente instalado en esta PC. Abrir una entrada
-  // anónima en la LAN permitiría falsificar alarmas y métricas de producción.
-  // `req.esLocal` mira también el Host, así que una página con DNS rebinding
-  // tampoco puede inventar telemetría desde el navegador de esta PC.
-  if ((tokenConfigurado && !igualesSeguro(tokenRecibido, tokenConfigurado)) || (!tokenConfigurado && !req.esLocal)) {
-    return res.status(403).json({ error: 'Origen de telemetría no autorizado.' });
-  }
+  return tokenConfigurado ? igualesSeguro(tokenRecibido, tokenConfigurado) : req.esLocal;
+}
+
+api.post('/telemetria', (req, res) => {
+  if (!origenTelemetriaValido(req)) return res.status(403).json({ error: 'Origen de telemetría no autorizado.' });
   const muestra = normalizarMuestra(validar(esquemaTelemetria, req.body));
   db.registrarTelemetria(muestra);
   res.status(201).json(muestra);
+});
+
+/* Lo que la pasarela juntó en su cola mientras KORT no respondía, o el envío
+   normal de cada segundo. Una muestra inválida NO rechaza el lote: si lo
+   rechazara, la pasarela reintentaría para siempre la misma basura y todo lo
+   que viene detrás quedaría trabado. Se cuenta y se devuelve el motivo. */
+const LOTE_TELEMETRIA_MAX = 500;
+api.post('/telemetria/lote', (req, res) => {
+  if (!origenTelemetriaValido(req)) return res.status(403).json({ error: 'Origen de telemetría no autorizado.' });
+  const muestras = Array.isArray(req.body?.muestras) ? req.body.muestras : null;
+  if (!muestras) return res.status(400).json({ error: 'Se espera { muestras: [...] }.' });
+  if (muestras.length > LOTE_TELEMETRIA_MAX) {
+    return res.status(413).json({ error: `Hasta ${LOTE_TELEMETRIA_MAX} muestras por lote.` });
+  }
+  const validas = [];
+  const rechazos = [];
+  muestras.forEach((m, i) => {
+    const r = esquemaTelemetria.safeParse(m);
+    if (r.success) validas.push(normalizarMuestra(r.data));
+    else if (rechazos.length < 10) rechazos.push({ indice: i, error: r.error.issues[0]?.message || 'inválida' });
+  });
+  const { nuevas, duplicadas } = validas.length ? db.registrarLoteTelemetria(validas) : { nuevas: 0, duplicadas: 0 };
+  res.json({ recibidas: muestras.length, nuevas, duplicadas, rechazadas: muestras.length - validas.length, rechazos });
 });
 
 api.use((req, res) => {

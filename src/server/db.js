@@ -174,6 +174,13 @@ const ESQUEMA = [
   CREATE INDEX IF NOT EXISTS ix_telemetria_maquina_fecha
     ON telemetria_maquina(maquina_id, fecha DESC);
   `,
+
+  /* v5 - id de muestra para que la pasarela reenvíe sin duplicar ---------- */
+  `
+  ALTER TABLE telemetria_maquina ADD COLUMN muestra_id TEXT;
+  CREATE UNIQUE INDEX IF NOT EXISTS ux_telemetria_muestra
+    ON telemetria_maquina(maquina_id, muestra_id) WHERE muestra_id IS NOT NULL;
+  `,
 ];
 
 const COLECCIONES = {
@@ -504,18 +511,31 @@ export class DB {
 
   /* ---------------- Telemetría de máquina ---------------- */
 
+  /** Guarda una muestra. Devuelve false si ese id ya estaba: la pasarela
+      reenvía cuando no sabe si el lote anterior llegó, y eso no puede
+      duplicar minutos de producción. */
   registrarTelemetria(muestra) {
-    this.db.run(
-      `INSERT INTO telemetria_maquina
+    const r = this.db.run(
+      `INSERT OR IGNORE INTO telemetria_maquina
        (maquina_id, fecha, estado, programa, orden_id, progreso, potencia_pct,
-        velocidad_mm_min, gas, alarma, datos)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        velocidad_mm_min, gas, alarma, datos, muestra_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       [muestra.maquinaId, muestra.fecha, muestra.estado, muestra.programa || null,
        muestra.ordenId || null, muestra.progreso, muestra.potenciaPct,
        muestra.velocidadMMMin, muestra.gas || null, muestra.alarma || null,
-       JSON.stringify(muestra)]
+       JSON.stringify(muestra), muestra.id || null]
     );
-    return muestra;
+    return r.changes > 0;
+  }
+
+  /** Un lote entero en una transacción: o entra todo o no entra nada, y la
+      pasarela no confirma su cola hasta ver la respuesta. */
+  registrarLoteTelemetria(muestras) {
+    return this.transaccion(() => {
+      let nuevas = 0;
+      for (const m of muestras) if (this.registrarTelemetria(m)) nuevas++;
+      return { nuevas, duplicadas: muestras.length - nuevas };
+    });
   }
 
   telemetria(maquinaId, desde, limite = 5000) {
