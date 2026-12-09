@@ -14,7 +14,7 @@ import { SimuladorCorte } from '@/componentes/visores/SimuladorCorte';
 import { Campo, Entrada, Selector, Opcion } from '@/componentes/ui/campos';
 import { resumenTaller, retazoSeguroDePrograma } from '@core/produccion.js';
 import { ACCIONES_NO_CONFORMIDAD, CAUSAS_NO_CONFORMIDAD, resumenCalidad } from '@core/calidad.js';
-import { costoRealDeOrden, tasasDeHoy } from '@core/costo-real.js';
+import { costoRealDeOrden, tasasDeHoy, resumenCostoReal, MINIMO_OT_PATRON } from '@core/costo-real.js';
 import { calcularCostoHoraMaquina, calcularEstructura } from '@core/costos.js';
 import { DEFAULT_MACHINE, DEFAULT_PLEGADORA } from '@core/cutting.js';
 import { DEFAULT_GUILLOTINA } from '@core/guillotina.js';
@@ -217,12 +217,12 @@ const minutos = (s) => (typeof s === 'number' && isFinite(s) ? String(Math.round
 /* Previsto vs real. Dos desvíos separados a propósito: consumo (más chapa o
    más horas, a precios de cuando se aprobó) y precio (lo mismo, a precios de
    hoy). Mezclarlos haría pasar la inflación por ineficiencia del taller. */
-function CostoReal({ orden, guardar }) {
+/** Las tasas de hoy (precio de chapa, gas y hora de cada máquina): la vara del desvío de precio. */
+function usarTasasDeHoy() {
   const config = usarEstado((s) => s.config);
   const materiales = usarEstado((s) => s.materiales);
   const maquinas = usarEstado((s) => s.maquinas);
-  const sim = config?.comercial?.simbolo || '$';
-  const hoy = useMemo(() => {
+  return useMemo(() => {
     if (!config) return null;
     const estructura = calcularEstructura(config.estructura);
     const m = (tipo, def) => maquinas.find((x) => x.tipo === tipo) || def;
@@ -231,6 +231,41 @@ function CostoReal({ orden, guardar }) {
       costoHoraPlegadora: calcularCostoHoraMaquina(m('plegadora', DEFAULT_PLEGADORA), estructura).total,
       costoHoraGuillotina: calcularCostoHoraMaquina(m('guillotina', DEFAULT_GUILLOTINA), estructura).total });
   }, [config, materiales, maquinas]);
+}
+
+/* El taller entero, no una OT: dónde se va la plata. Por rubro cuenta todo
+   lo medido; los totales, sólo OT completas (ver resumenCostoReal). */
+function CostoRealTaller({ ordenes }) {
+  const config = usarEstado((s) => s.config);
+  const materiales = usarEstado((s) => s.materiales);
+  const hoy = usarTasasDeHoy();
+  const sim = config?.comercial?.simbolo || '$';
+  const r = useMemo(() => resumenCostoReal(ordenes, { materiales, hoy }), [ordenes, materiales, hoy]);
+  if (!r.otsConDatos) return null;
+  const signo = (v) => <span className={v > 0.5 ? 'text-peligro-500' : v < -0.5 ? 'text-chapa-500' : ''}>{v > 0 ? '+' : ''}{money(v, sim, 0)}</span>;
+  return <Panel data-prueba="costo-real-taller"><PanelCab><PanelTitulo>Costo real del taller</PanelTitulo></PanelCab><PanelCuerpo className="space-y-3 text-xs">
+    {r.totales ? <div className="grid grid-cols-2 gap-2">
+      <div className="rounded-lg bg-panel-alto p-2"><div className="text-[11px] text-tenue">Utilidad prevista → real · {r.totales.ots} OT</div><b className="tabular">{money(r.totales.utilidadPrevista, sim, 0)} → {money(r.totales.utilidadReal, sim, 0)}</b></div>
+      <div className="rounded-lg bg-panel-alto p-2"><div className="text-[11px] text-tenue">Consumo · precio</div><b className="tabular">{signo(r.totales.desvioConsumo)} · {signo(r.totales.desvioPrecio)}</b></div>
+    </div> : <p className="text-tenue">Todavía ninguna OT tiene todos los rubros medidos: abajo va lo que ya se midió.</p>}
+    <table className="w-full tabular">
+      <thead><tr className="text-left text-tenue"><th className="py-1">Rubro</th><th>OT</th><th title="Mediana de los desvíos por OT">Típico</th><th>Consumo</th></tr></thead>
+      <tbody>{r.rubros.map((x) => <tr key={x.clave} className="border-t border-borde">
+        <td className="py-1">{x.nombre}</td><td>{x.ots}</td>
+        <td className={x.patron ? '' : 'text-tenue'}>{x.desvioTipicoPct == null ? '—' : `${x.desvioTipicoPct > 0 ? '+' : ''}${pct(x.desvioTipicoPct, 0)}`}</td>
+        <td>{signo(x.desvioConsumo)}</td></tr>)}</tbody>
+    </table>
+    {r.hallazgos.map((h) => <Aviso key={h.rubro} nivel={h.nivel}>{h.msg}</Aviso>)}
+    {r.meses.length > 1 ? <div className="space-y-1">{r.meses.map((m) => <div key={m.mes} className="flex justify-between gap-2"><span>{m.mes} · {m.ots} OT</span><span className="tabular">{signo(m.real - m.previsto)} consumo · {signo(m.realHoy - m.real)} precio</span></div>)}</div> : null}
+    <p className="text-[11px] text-tenue">El desvío típico es la mediana por OT: una OT con el cronómetro olvidado no lo mueve. Con menos de {MINIMO_OT_PATRON} OT se muestra en gris y no se saca conclusión.</p>
+  </PanelCuerpo></Panel>;
+}
+
+function CostoReal({ orden, guardar }) {
+  const config = usarEstado((s) => s.config);
+  const materiales = usarEstado((s) => s.materiales);
+  const sim = config?.comercial?.simbolo || '$';
+  const hoy = usarTasasDeHoy();
   const r = useMemo(() => costoRealDeOrden(orden, { materiales, hoy }), [orden, materiales, hoy]);
   const real = orden.real || {};
   const [f, setF] = useState(null);
@@ -325,6 +360,7 @@ export function VistaProduccion() {
     <div className="space-y-4">
     <Panel><PanelCab><Factory className="size-4 text-corte-500"/><PanelTitulo>Cola de taller · {abiertas.length} activas</PanelTitulo></PanelCab><PanelCuerpo sinPad>{ordenes.length ? ordenes.map((o)=><TarjetaOrden key={o.id} orden={o} activa={!tanda && o.id===orden?.id} alElegir={()=>{ setSeleccion(o.id); setTandaVista(null); }}/>) : <Vacio titulo="No hay órdenes" detalle="Aprobá un presupuesto para crear la primera OT."/>}</PanelCuerpo></Panel>
     <PanelTandas ordenes={ordenes} tandas={tandas} tandaVista={tanda?.id} alVer={setTandaVista}/>
+    <CostoRealTaller ordenes={ordenes}/>
     </div>
     {tanda ? <main className="min-w-0"><VistaTanda tanda={tanda} ordenes={ordenes} alCerrar={() => setTandaVista(null)}/></main> : orden ? <main className="min-w-0 space-y-4">
       <Panel><PanelCuerpo><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2"><h1 className="text-xl font-bold">OT {orden.numero}</h1><InsigniaEstado mapa={ESTADOS_OT} estado={orden.estado}/></div><p className="text-sm text-suave">{orden.cliente?.nombre || 'Sin cliente'} · entrega {fecha(orden.fechaEntrega)}</p></div><div className="flex flex-wrap gap-1">{FLUJO.map((e)=><Boton key={e} tam="sm" tono={e===orden.estado?'corte':'neutro'} onClick={()=>mover(e)}>{ESTADOS_OT[e].txt}</Boton>)}</div></div></PanelCuerpo></Panel>

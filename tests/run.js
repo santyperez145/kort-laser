@@ -6547,6 +6547,40 @@ test('una OT vieja sin foto compara sólo horas y lo dice', () => {
   assert.equal(r.horasReales, 600 / 3600);
 });
 
+test('el resumen del taller: por rubro con lo medido, totales sólo con OT completas', async () => {
+  const { resumenCostoReal, MINIMO_OT_PATRON } = await import('../src/core/costo-real.js');
+  const ctx = { materiales: DEFAULT_MATERIALS };
+  const completa = (factor, mes) => {
+    const o = confirmarTodas(ordenBase());
+    o.id = `ot-${factor}-${mes}`;
+    o.real = { fecha: `${mes}-15T10:00:00Z`, sinExternos: true,
+      porProceso: { corte: segPrevistos('corte') * factor, plegado: segPrevistos('plegado') } };
+    return o;
+  };
+  // Una OT sin chapas confirmadas: sólo tiene tiempo medido
+  const aMedias = ordenBase();
+  aMedias.id = 'ot-medias';
+  aMedias.real = { porProceso: { corte: segPrevistos('corte') * 3, plegado: segPrevistos('plegado') } };
+  const ordenes = [completa(1.2, '2026-10'), completa(1.2, '2026-11'), completa(1.1, '2026-11'), completa(1.3, '2026-11'), aMedias, { id: 'vieja', resumen: { costo: 1 }, real: { segundos: 60 } }];
+  const r = resumenCostoReal(ordenes, ctx);
+  assert.equal(r.otsConFoto, 5);
+  assert.equal(r.otsSinFoto, 1);
+  assert.equal(r.totales.ots, 4, 'la OT a medias no entra en los totales');
+  const corte = r.rubros.find((x) => x.clave === 'corte');
+  assert.equal(corte.ots, 5, 'pero su corte medido sí cuenta en el rubro');
+  assert.ok(Math.abs(corte.desvioTipicoPct - 20) < 0.01, `mediana ${corte.desvioTipicoPct}: el 200 % de la OT rara no la mueve`);
+  assert.equal(corte.patron, corte.ots >= MINIMO_OT_PATRON);
+  assert.ok(r.hallazgos.some((h) => h.rubro === 'corte' && /20 % más/.test(h.msg)));
+  assert.deepEqual(r.meses.map((m) => [m.mes, m.ots]), [['2026-10', 1], ['2026-11', 3]]);
+  const material = r.rubros.find((x) => x.clave === 'material');
+  assert.equal(material.ots, 4, 'la OT sin chapas confirmadas no tiene material medido');
+  // Con cuatro OT no hay patrón: se muestra, pero no se señala
+  const pocas = resumenCostoReal(ordenes.slice(0, 4), ctx);
+  assert.equal(pocas.hallazgos.length, 0);
+  assert.ok(Math.abs(r.totales.desvioConsumo - (r.totales.real - r.totales.previsto)) < 1e-6);
+  assert.equal(r.totales.desvioPrecio, 0, 'sin precios de hoy no hay desvío de precio');
+});
+
 /* ================================================================== */
 grupo('Orden de corte: calor y piezas sueltas');
 

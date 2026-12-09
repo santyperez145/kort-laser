@@ -339,6 +339,12 @@ la franja devuelta al stock descuenta). El gas se DERIVA del tiempo real de
 corte y se marca así. Un total suelto de minutos con corte Y plegado no se
 reparte: proporcional a lo previsto daría desvíos iguales por construcción.
 
+`resumenCostoReal()` junta muchas OT: **por rubro** cuenta cada OT en lo que
+tiene medido (aunque le falte otro rubro) y el desvío típico es la MEDIANA
+por OT; **totales y meses** sólo con OT completas, o el real de una OT sin
+plegado contra un previsto con plegado inventaría un ahorro. Con menos de
+`MINIMO_OT_PATRON` (5) OT se muestra pero no se señala como hallazgo.
+
 ## Un taller no vende chapa: vende horas de máquina
 
 `src/core/rentabilidad.js`. La chapa se compra y se revende; lo escaso, lo que

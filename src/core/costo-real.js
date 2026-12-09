@@ -459,3 +459,126 @@ export function costoRealDeOrden(orden, { materiales = [], hoy = null } = {}) {
     horasReales,
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* El taller entero: dónde se va la plata, mes a mes                  */
+/* ------------------------------------------------------------------ */
+
+/** Menos de esto no es un patrón: la misma vara que `calibracion.js`. */
+export const MINIMO_OT_PATRON = 5;
+
+const mediana = (xs) => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+/**
+ * Previsto vs real de muchas OT juntas.
+ *
+ * Dos lecturas, a propósito distintas:
+ *
+ *  - **Por rubro**, cada OT cuenta en los rubros que TIENE medidos aunque le
+ *    falte otro. Esperar a que una OT esté completa para mirar su material
+ *    dejaría afuera justo las que tienen un problema de carga. El desvío
+ *    típico es la MEDIANA de los desvíos por OT (un cronómetro olvidado no
+ *    mueve la mediana) y no se llama patrón con menos de
+ *    `MINIMO_OT_PATRON` OT.
+ *  - **Totales y meses**, sólo con OT completas. Sumar el real de una OT a
+ *    la que le falta el plegado contra el previsto que sí lo tiene daría un
+ *    ahorro que no existe.
+ *
+ * Consumo y precio siguen separados (ver arriba): un mes de inflación tiene
+ * que verse como precio, no como un taller que empeoró.
+ *
+ * @param {Array}  ordenes
+ * @param {Object} ctx  { materiales, hoy } igual que `costoRealDeOrden`
+ */
+export function resumenCostoReal(ordenes = [], ctx = {}) {
+  const porRubro = new Map(RUBROS.map(([clave, nombre]) => [clave, { clave, nombre, ots: 0, previsto: 0, real: 0, realHoy: 0, desviosPct: [] }]));
+  const meses = new Map();
+  const completas = [];
+  let conFoto = 0, sinFoto = 0, conAlgo = 0;
+
+  for (const o of ordenes) {
+    const r = costoRealDeOrden(o, ctx);
+    if (r.modo !== 'completo') { if (o?.real) sinFoto++; continue; }
+    conFoto++;
+    const medidos = r.rubros.filter((x) => x.real != null);
+    if (medidos.length) conAlgo++;
+    for (const x of medidos) {
+      const acc = porRubro.get(x.clave);
+      if (!acc) continue;
+      acc.ots++;
+      acc.previsto += x.previsto;
+      acc.real += x.real;
+      acc.realHoy += x.realHoy;
+      if (x.desvioPct != null) acc.desviosPct.push(x.desvioPct);
+    }
+    if (!r.completo) continue;
+    const fecha = String(o.real?.fecha || o.modificado || o.creado || '').slice(0, 7) || 'sin fecha';
+    completas.push({ id: o.id, numero: o.numero, cliente: o.clienteNombre || o.cliente?.nombre || '', mes: fecha, ...r.real, previsto: r.previsto.costo, subtotal: r.subtotal, utilidadPrevista: r.previsto.utilidad });
+    const m = meses.get(fecha) || { mes: fecha, ots: 0, subtotal: 0, previsto: 0, real: 0, realHoy: 0 };
+    m.ots++; m.subtotal += r.subtotal; m.previsto += r.previsto.costo; m.real += r.real.costo; m.realHoy += r.real.costoHoy;
+    meses.set(fecha, m);
+  }
+
+  const rubros = [...porRubro.values()].filter((x) => x.ots > 0).map((x) => ({
+    clave: x.clave, nombre: x.nombre, ots: x.ots,
+    previsto: x.previsto, real: x.real, realHoy: x.realHoy,
+    desvioConsumo: x.real - x.previsto,
+    desvioPrecio: x.realHoy - x.real,
+    desvioTipicoPct: mediana(x.desviosPct),
+    patron: x.ots >= MINIMO_OT_PATRON,
+  }));
+
+  const suma = (k) => completas.reduce((a, x) => a + x[k], 0);
+  const totales = completas.length ? {
+    ots: completas.length,
+    subtotal: suma('subtotal'),
+    previsto: suma('previsto'),
+    real: suma('costo'),
+    realHoy: suma('costoHoy'),
+    desvioConsumo: suma('costo') - suma('previsto'),
+    desvioPrecio: suma('costoHoy') - suma('costo'),
+    utilidadPrevista: suma('utilidadPrevista'),
+    utilidadReal: suma('utilidad'),
+  } : null;
+
+  // Lo que conviene mirar primero: el rubro con el peor desvío de consumo
+  // que ya es un patrón. Un rubro con dos OT se muestra pero no se señala.
+  const hallazgos = rubros
+    .filter((x) => x.patron && x.desvioTipicoPct != null && Math.abs(x.desvioTipicoPct) >= 5)
+    .sort((a, b) => Math.abs(b.desvioTipicoPct) - Math.abs(a.desvioTipicoPct))
+    .map((x) => ({
+      rubro: x.clave,
+      nivel: x.desvioTipicoPct > 0 ? 'aviso' : 'info',
+      msg: `${x.nombre}: la OT típica ${x.desvioTipicoPct > 0 ? 'consume' : 'ahorra'} ${Math.abs(x.desvioTipicoPct).toFixed(0)} % ${x.desvioTipicoPct > 0 ? 'más' : 'menos'} de lo cotizado (mediana de ${x.ots} OT).` + consejo(x),
+    }));
+
+  return {
+    otsConFoto: conFoto,
+    otsConDatos: conAlgo,
+    otsSinFoto: sinFoto,
+    rubros,
+    totales,
+    meses: [...meses.values()].sort((a, b) => a.mes.localeCompare(b.mes)),
+    completas,
+    hallazgos,
+  };
+}
+
+/** Qué se toca según el rubro: el desvío de consumo se corrige en un lugar distinto cada vez. */
+function consejo(x) {
+  if (x.desvioTipicoPct <= 0) return '';
+  switch (x.clave) {
+    case 'corte': return ' El factor de calibración de tiempos lo corrige solo con las OT cerradas; si no, revisá velocidades o eficiencia.';
+    case 'material': return ' Mirá rechazos, chapas confirmadas de más o el aprovechamiento real contra el anidado.';
+    case 'gas': return ' Se deriva del tiempo de corte: sigue al desvío de corte.';
+    case 'plegado': return ' Revisá tiempo por pliegue y setup de herramental en Máquinas.';
+    case 'manual': return ' Revisá los segundos por micro-unión.';
+    case 'externos': return ' Actualizá los precios de acabados y procesos en Configuración.';
+    default: return '';
+  }
+}

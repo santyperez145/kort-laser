@@ -343,6 +343,19 @@ try {
     await pagina.locator('[data-prueba="ot-simular"]').click();
   });
 
+  await test('el costo real del taller aparece con la primera OT medida', async () => {
+    const [ot] = await api('ordenes');
+    const corte = (ot.costoPrevisto?.items || []).reduce((a, it) => a + (it.segundos?.corte || 0), 0);
+    assert.ok(corte > 0, 'la OT trae la foto del previsto');
+    await api('ordenes/' + ot.id, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ real: { porProceso: { corte: Math.round(corte * 1.2) }, fecha: new Date().toISOString() } }) });
+    await pagina.reload();
+    const panel = pagina.locator('[data-prueba="costo-real-taller"]');
+    await panel.waitFor();
+    await panel.getByText(/Corte \(láser/).waitFor();
+    assert.match(await panel.innerText(), /\+20/);
+  });
+
   /* ================================================================== */
   grupo('Stock de retazos');
 
