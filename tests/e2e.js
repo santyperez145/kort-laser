@@ -375,6 +375,53 @@ try {
     await pagina.getByText('irregular').first().waitFor();
   });
 
+  await test('un retazo se mide desde una foto contra una referencia y dice cuánto puede errar', async () => {
+    // PNG gris de 1600×1200 armado a mano: la medida sale de los clics, no del dibujo
+    const zlib = await import('node:zlib');
+    const W = 1600, H = 1200;
+    const crudo = Buffer.alloc((W * 3 + 1) * H, 0x80);
+    for (let y = 0; y < H; y++) crudo[y * (W * 3 + 1)] = 0;
+    const crc = (b) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); } return ~c >>> 0; };
+    const bloque = (tipo, datos) => { const t = Buffer.from(tipo); const l = Buffer.alloc(4); l.writeUInt32BE(datos.length); const c = Buffer.alloc(4); c.writeUInt32BE(crc(Buffer.concat([t, datos]))); return Buffer.concat([l, t, datos, c]); };
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 2;
+    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), bloque('IHDR', ihdr), bloque('IDAT', zlib.deflateSync(crudo)), bloque('IEND', Buffer.alloc(0))]);
+    const archivo = path.join(dirTmp, 'retazo.png');
+    fs.writeFileSync(archivo, png);
+
+    await ir('/stock');
+    await pagina.locator('[data-prueba="retazo-desde-foto"]').click();
+    await pagina.locator('[data-prueba="retazo-foto-archivo"]').setInputFiles(archivo);
+    const lienzo = pagina.locator('[data-prueba="retazo-foto-lienzo"]');
+    await lienzo.waitFor();
+    // 1 px = 1 mm: una escuadra de 600×400 y una L de 1200×700 sin 500×300.
+    // La foto se ve achicada: cada clic tiene un par de píxeles de error.
+    await pagina.locator('[data-prueba="retazo-foto-ref-w"]').fill('600');
+    await pagina.locator('[data-prueba="retazo-foto-ref-h"]').fill('400');
+    const clics = [[300, 500], [900, 500], [900, 100], [300, 100],
+      [200, 1100], [1400, 1100], [1400, 800], [900, 800], [900, 400], [200, 400]];
+    for (const [x, y] of clics) {
+      const p = await lienzo.evaluate((el, [px, py]) => { const q = new DOMPoint(px, py).matrixTransform(el.getScreenCTM()); return [q.x, q.y]; }, [x, y]);
+      await pagina.mouse.click(p[0], p[1]);
+    }
+    const res = pagina.locator('[data-prueba="retazo-foto-resultado"]');
+    await res.waitFor();
+    const texto = await res.innerText();
+    const [, ancho, alto] = texto.match(/([\d.]+) × ([\d.]+) mm/);
+    const duda = Number(texto.match(/± ([\d,]+) mm/)[1].replace(',', '.'));
+    // Lo que importa: la medida real cae dentro de la incertidumbre que se informa
+    assert.ok(Math.abs(Number(ancho.replace('.', '')) - 1200) <= duda && Math.abs(Number(alto) - 700) <= duda, `${ancho} × ${alto} ± ${duda}`);
+    await pagina.getByRole('button', { name: /Usar este contorno/ }).click();
+    const dlg = pagina.getByRole('dialog');
+    await dlg.getByText(/Medido de una foto/).waitFor();
+    await dlg.getByRole('button', { name: /Guardar retazo/ }).click();
+    await pagina.getByRole('button', { name: /Guardar cambios/ }).click();
+    await esperarAviso('guardado');
+    const r = (await api('retazos')).find((x) => x.origen === 'foto');
+    assert.ok(r, 'el retazo de la foto tiene que llegar al servidor');
+    assert.equal(r.contorno.length, 6);
+    assert.equal(r.medicion?.incertidumbreMM, duda, 'la incertidumbre viaja con el retazo');
+  });
+
   /* ================================================================== */
   grupo('Máquinas: sangría');
 
