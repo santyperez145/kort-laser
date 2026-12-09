@@ -213,6 +213,45 @@ try {
     assert.equal(await subtotal(), antes, 'apagarla vuelve exactamente al precio anterior');
   });
 
+  await test('el nesting se edita a mano: rechaza encimar piezas y acepta moverlas a un lugar libre', async () => {
+    await pagina.getByRole('tab', { name: /Nesting/ }).click();
+    await pagina.locator('[data-prueba="editar-nesting"]').click();
+    await pagina.getByText(/Arrastrá para mover/).waitFor();
+    // Las piezas arrastrables del visor visible, en coordenadas de la página
+    const geo = await pagina.evaluate(() => {
+      const st = window.Konva.stages.find((x) => x.container().offsetParent && x.find((n) => n.draggable()).length);
+      const caja = st.container().getBoundingClientRect();
+      const piezas = st.find((n) => n.draggable()).map((n) => {
+        const r = n.getClientRect();
+        return { x: caja.left + r.x + r.width / 2, y: caja.top + r.y + r.height / 2, w: r.width, h: r.height };
+      });
+      const chapa = st.find('Rect')[1].getClientRect();
+      return { piezas, chapa: { x: caja.left + chapa.x, y: caja.top + chapa.y, w: chapa.width, h: chapa.height } };
+    });
+    assert.ok(geo.piezas.length > 1, 'tiene que haber piezas arrastrables');
+    const arrastrar = async (de, a) => {
+      await pagina.mouse.move(de.x, de.y);
+      await pagina.mouse.down();
+      await pagina.mouse.move((de.x + a.x) / 2, (de.y + a.y) / 2, { steps: 4 });
+      await pagina.mouse.move(a.x, a.y, { steps: 4 });
+      await pagina.mouse.up();
+    };
+    const [a, b] = geo.piezas;
+    await arrastrar(b, a);
+    await esperarAviso('No se puede');
+    assert.doesNotMatch(await pagina.locator('main').innerText(), /editado a mano/, 'el rechazo no guarda nada');
+
+    // La última pieza, a la esquina superior derecha de la chapa (libre con 20 piezas chicas)
+    const ultima = geo.piezas[geo.piezas.length - 1];
+    const destino = { x: geo.chapa.x + geo.chapa.w - ultima.w / 2 - 12, y: geo.chapa.y + ultima.h / 2 + 12 };
+    await arrastrar(ultima, destino);
+    await pagina.getByText(/editado a mano/).first().waitFor();
+
+    await pagina.locator('[data-prueba="nesting-automatico"]').click();
+    await pagina.waitForTimeout(400);
+    assert.doesNotMatch(await pagina.locator('main').innerText(), /editado a mano/);
+  });
+
   await test('el diseñador de gabinetes agrega sus piezas como ítems cotizados', async () => {
     const antes = await pagina.getByText(/^Ítems \(\d+\)$/).innerText().then((t) => Number(t.match(/\d+/)[0]));
     await pagina.getByRole('button', { name: /Diseñar un producto/ }).click();

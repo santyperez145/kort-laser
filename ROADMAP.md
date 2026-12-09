@@ -350,6 +350,28 @@ Siguiente salto medible: estabilidad térmica y recorrido NC (la línea común y
 No se mezclan con el encastre porque ahorrar milímetros de corte puede empeorar
 la descarga o levantar una pieza; se implementarán como capa validada aparte.
 
+### ✅ 1.12 Nesting editable a mano
+
+En la pestaña Nesting, **Editar a mano**: arrastrar mueve una pieza, doble
+clic la gira 90°, clic derecho la bloquea. Sirve para lo que el motor no
+sabe: juntar piezas contra un borde para dejar un retazo entero, alejar una
+pieza de una zona golpeada de la chapa, agrupar lo que conviene cortar junto.
+
+- **Nunca deja una chapa rota.** `src/core/nesting-manual.js` valida con la
+  geometría exacta (contorno y agujeros, no la caja): ninguna pieza a menos de
+  la separación de otra ni fuera del margen. Una pieza puede ir adentro del
+  agujero de otra si queda a la separación del borde. Si el movimiento no vale,
+  la pieza vuelve a su lugar y se dice por qué.
+- **No mueve el precio.** Mismas piezas, mismas chapas o menos. Si el
+  automático pasa a usar menos chapas, o cambia una pieza, una cantidad, la
+  chapa o la separación, el layout manual se descarta y el cotizador lo avisa.
+- **Se corta lo editado.** La OT y el DXF de chapa reciben el layout manual,
+  y la franja de retazo que la OT da de alta sigue a las piezas.
+- Un ítem solo guarda su layout en el ítem; una chapa compartida, en el
+  presupuesto, porque es de todos los ítems que la comparten.
+
+No se puede mover una pieza a otra chapa ni editar un ítem en línea común.
+
 ### ✅ 1.2 Corte en línea común
 
 **Hecho el 2026-12-09.** El ítem tiene la opción *Cortar en línea común*,

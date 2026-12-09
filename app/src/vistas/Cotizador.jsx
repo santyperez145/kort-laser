@@ -293,7 +293,7 @@ export function VistaCotizador() {
     let coti = null;
     try {
       coti = cotizarPresupuesto(
-        { items: resueltos.filter((i) => i.shape), descuentoGlobal: docDiferido.descuentoGlobal },
+        { items: resueltos.filter((i) => i.shape), descuentoGlobal: docDiferido.descuentoGlobal, nestingManual: docDiferido.nestingManual },
         ctx()
       );
     } catch (e) {
@@ -405,7 +405,7 @@ export function VistaCotizador() {
     // en la OT. Precio y nesting se guardan juntos desde el mismo resultado.
     const contexto = ctx();
     const definitiva = cotizarPresupuesto(
-      { items: resueltos.filter((i) => i.shape), descuentoGlobal: doc.descuentoGlobal },
+      { items: resueltos.filter((i) => i.shape), descuentoGlobal: doc.descuentoGlobal, nestingManual: doc.nestingManual },
       { ...contexto, config: { ...contexto.config, produccion: { ...contexto.config?.produccion, nestingCalidad: 'maxima' } } }
     );
 

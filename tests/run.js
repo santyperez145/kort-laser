@@ -82,6 +82,7 @@ import { crearAdaptador } from '../scripts/pasarela/adaptadores/index.js';
 import { FUNCION as MODBUS_FUNCION, textoAlarma } from '../scripts/pasarela/adaptadores/modbus-tcp.js';
 import { ColaPersistente } from '../scripts/pasarela/cola.js';
 import { actividadMaquina, alarmasMaquina, horasEmision } from '../src/core/actividad-maquina.js';
+import { huella, problemasDePieza, validarChapa, moverPieza, girarPieza, intentar, alternarBloqueo, claveManual, revisarManual } from '../src/core/nesting-manual.js';
 import { crearPlanProduccion, aplicarEventoTaller, resumenTaller, retazoSeguroDePrograma } from '../src/core/produccion.js';
 import { fotoCostoPrevisto, costoRealDeOrden, materialConsumido, tasasDeHoy } from '../src/core/costo-real.js';
 import { aplicarEventoCalidad, evaluarMedicion, resumenCalidad } from '../src/core/calidad.js';
@@ -2399,6 +2400,152 @@ test('las lineas de plegado giran con su pieza', () => {
   // A 90 la linea vertical pasa a horizontal y queda dentro de la pieza
   cerca(l.y1, l.y2, 1e-9, 'tiene que ser horizontal');
   assert.ok(l.x1 >= 1000 - 1e-9 && l.x1 <= 1100 + 1e-9 && l.y1 > 500 && l.y1 < 700);
+});
+
+grupo('Nesting editado a mano');
+
+const PLACA_M = makeShape(rect(0, 0, 300, 200), [circle(150, 100, 20)]);
+const autoPlaca = (cantidad = 20) => cotizarItem({ nombre: 'Placa', shape: PLACA_M, materialId: 'acero-sae1010', espesor: 3, cantidad }, CTX);
+const OPTS_M = { separacion: DEFAULT_CONFIG.produccion.separacionPiezas, margen: DEFAULT_CONFIG.produccion.margenChapa };
+
+test('el layout que arma el motor pasa la validacion exacta', () => {
+  const r = autoPlaca(40);
+  for (const ch of r.nesting.layout) assert.deepEqual(validarChapa(ch, { p: PLACA_M }, OPTS_M), []);
+});
+
+test('mover una pieza encima de otra se rechaza y devuelve la chapa de antes', () => {
+  const ch = autoPlaca().nesting.layout[0];
+  const [a, b] = ch.piezas;
+  const res = intentar(ch, 1, (c) => moverPieza(c, 1, a.x - b.x + 50, a.y - b.y), { p: PLACA_M }, OPTS_M);
+  assert.equal(res.ok, false);
+  assert.equal(res.problemas[0].tipo, 'choque');
+  assert.equal(res.chapa, ch, 'nunca se devuelve un layout roto');
+});
+
+test('acercar a menos de la separacion tambien se rechaza; justo en la separacion pasa', () => {
+  const ch = { w: 3000, h: 1500, piezas: [
+    { id: 'p', x: 100, y: 100, w: 300, h: 200, rot: 0 },
+    { id: 'p', x: 600, y: 100, w: 300, h: 200, rot: 0 },
+  ] };
+  const sep = OPTS_M.separacion;
+  const cerca2 = intentar(ch, 1, (c) => moverPieza(c, 1, -(200 - sep + 1), 0), { p: PLACA_M }, OPTS_M);
+  assert.equal(cerca2.ok, false, 'a separacion - 1 mm choca');
+  const justo = intentar(ch, 1, (c) => moverPieza(c, 1, -(200 - sep), 0), { p: PLACA_M }, OPTS_M);
+  assert.equal(justo.ok, true, justo.problemas[0]?.msg);
+});
+
+test('sacar una pieza del margen de la chapa se rechaza', () => {
+  const ch = autoPlaca().nesting.layout[0];
+  const res = intentar(ch, 0, (c) => moverPieza(c, 0, -ch.piezas[0].x, 0), { p: PLACA_M }, OPTS_M);
+  assert.equal(res.ok, false);
+  assert.equal(res.problemas[0].tipo, 'borde');
+});
+
+test('una pieza chica puede ir adentro del agujero de otra, a la separacion del borde', () => {
+  const brida = makeShape(circle(200, 200, 200), [circle(200, 200, 150)]);
+  const disco = makeShape(circle(40, 40, 40));
+  const ch = { w: 3000, h: 1500, piezas: [
+    { id: 'b', x: 100, y: 100, w: 400, h: 400, rot: 0, poly: null },
+    { id: 'd', x: 1000, y: 100, w: 80, h: 80, rot: 0, poly: null },
+  ] };
+  const formas = { b: brida, d: disco };
+  // Centro del disco en el centro del agujero: holgura 150 - 40 = 110 mm
+  const res = intentar(ch, 1, (c) => moverPieza(c, 1, 300 - 40 - 1000, 300 - 40 - 100), formas, OPTS_M);
+  assert.equal(res.ok, true, res.problemas[0]?.msg);
+  // Sobre el anillo de material: choque
+  const mal = intentar(ch, 1, (c) => moverPieza(c, 1, 120 - 1000, 300 - 40 - 100), formas, OPTS_M);
+  assert.equal(mal.ok, false);
+});
+
+test('girar 90 mantiene el DXF donde se ve la pieza', () => {
+  const tri = makeShape(polyline([[0, 0], [240, 0], [0, 200]]));
+  const r = nest([{ id: 'p', w: 240, h: 200, cantidad: 6, shape: tri }], { w: 3000, h: 1500 }, { separacion: 5, margen: 10 });
+  const ch = r.chapas[0];
+  const girada = girarPieza(ch, 5, { p: tri });
+  const p = girada.piezas[5];
+  assert.equal(p.rot, (ch.piezas[5].rot + 90) % 360);
+  assert.ok(desvioUbicacion(tri, p) < 0.01, 'el contorno girado y el DXF tienen que coincidir');
+});
+
+test('una pieza bloqueada no se mueve', () => {
+  const ch = alternarBloqueo(autoPlaca().nesting.layout[0], 0);
+  const res = intentar(ch, 0, (c) => moverPieza(c, 0, 1, 0), { p: PLACA_M }, OPTS_M);
+  assert.equal(res.ok, false);
+  assert.equal(res.problemas[0].tipo, 'bloqueada');
+});
+
+test('mover piezas no cambia el precio y la OT recibe el layout editado', () => {
+  const base = { nombre: 'Placa', shape: PLACA_M, materialId: 'acero-sae1010', espesor: 3, cantidad: 20 };
+  const a = cotizarItem(base, CTX);
+  const ch = a.nesting.layout[0];
+  // La ultima pieza, a una zona libre de la chapa (arriba a la derecha)
+  const i = ch.piezas.length - 1;
+  const p = ch.piezas[i];
+  // A la esquina superior derecha, contra el margen
+  const caja = huella(p, PLACA_M).caja;
+  const dx = ch.w - OPTS_M.margen - caja.maxX;
+  const dy = ch.h - OPTS_M.margen - caja.maxY;
+  const res = intentar(ch, i, (c) => moverPieza(c, i, dx, dy), { p: PLACA_M }, OPTS_M);
+  assert.ok(res.ok, res.problemas[0]?.msg);
+  const manual = { clave: claveManual({ shape: PLACA_M, cantidad: 20, chapa: a.nesting.chapa, ...OPTS_M }), layout: [res.chapa] };
+  const b = cotizarItem({ ...base, nestingManual: manual }, CTX);
+  assert.ok(b.nesting.editado, b.nesting.manualDescartado);
+  assert.equal(b.precio.neto, a.precio.neto, 'mover a mano no puede mover el precio');
+  cerca(b.nesting.layout[0].piezas[i].x, p.x + dx, 1e-9);
+  const plan = crearPlanProduccion({ items: [b] }, [base]);
+  cerca(plan.programas[0].layout[0].piezas[i].x, p.x + dx, 1e-9, 'la OT corta lo editado');
+});
+
+test('si cambia la cantidad, el layout manual se descarta y lo dice', () => {
+  const base = { nombre: 'Placa', shape: PLACA_M, materialId: 'acero-sae1010', espesor: 3, cantidad: 20 };
+  const a = cotizarItem(base, CTX);
+  const manual = { clave: claveManual({ shape: PLACA_M, cantidad: 20, chapa: a.nesting.chapa, ...OPTS_M }), layout: a.nesting.layout };
+  const b = cotizarItem({ ...base, cantidad: 21, nestingManual: manual }, CTX);
+  assert.equal(b.nesting.editado, false);
+  assert.ok(/cantidad/.test(b.nesting.manualDescartado), b.nesting.manualDescartado);
+});
+
+test('un layout manual guardado con un choque no se usa, aunque lo manden asi', () => {
+  const base = { nombre: 'Placa', shape: PLACA_M, materialId: 'acero-sae1010', espesor: 3, cantidad: 20 };
+  const a = cotizarItem(base, CTX);
+  const roto = moverPieza(a.nesting.layout[0], 1, a.nesting.layout[0].piezas[0].x - a.nesting.layout[0].piezas[1].x, 0);
+  const manual = { clave: claveManual({ shape: PLACA_M, cantidad: 20, chapa: a.nesting.chapa, ...OPTS_M }), layout: [roto, ...a.nesting.layout.slice(1)] };
+  const b = cotizarItem({ ...base, nestingManual: manual }, CTX);
+  assert.equal(b.nesting.editado, false);
+  assert.ok(/menos de/.test(b.nesting.manualDescartado), b.nesting.manualDescartado);
+});
+
+test('una chapa compartida entre items tambien se edita, y se guarda en el presupuesto', () => {
+  const a = { nombre: 'Placa', shape: PLACA_M, materialId: 'acero-sae1010', espesor: 3, cantidad: 6 };
+  const b = { nombre: 'Chica', shape: makeShape(rect(0, 0, 120, 80)), materialId: 'acero-sae1010', espesor: 3, cantidad: 10 };
+  const pres = { items: [a, b] };
+  const c0 = cotizarPresupuesto(pres, CTX);
+  const n = c0.items[0].nesting;
+  assert.ok(n.compartido, 'el caso tiene que compartir chapa');
+  const ch = n.layout[0];
+  const formas = { i0: a.shape, i1: b.shape };
+  const i = ch.piezas.findIndex((p) => p.id === 'i1');
+  const caja = huella(ch.piezas[i], b.shape).caja;
+  const res = intentar(ch, i, (c) => moverPieza(c, i, ch.w - OPTS_M.margen - caja.maxX, ch.h - OPTS_M.margen - caja.maxY), formas, OPTS_M);
+  assert.ok(res.ok, res.problemas[0]?.msg);
+  const clave = claveManual({ miembros: n.miembros.map((m) => ({ id: m.id, shape: pres.items[m.indice].shape, cantidad: m.cantidad })), chapa: n.chapa, ...OPTS_M });
+  const c1 = cotizarPresupuesto({ ...pres, nestingManual: { [n.grupo]: { clave, layout: [res.chapa, ...n.layout.slice(1)] } } }, CTX);
+  assert.ok(c1.items[0].nesting.editado && c1.items[1].nesting.editado, c1.items[0].nesting.manualDescartado);
+  assert.equal(c1.resumen.total, c0.resumen.total, 'editar el grupo no mueve el precio');
+  // Sacar un item del presupuesto invalida el layout del grupo
+  const c2 = cotizarPresupuesto({ items: [a, { ...b, cantidad: 11 }], nestingManual: { [n.grupo]: { clave, layout: [res.chapa] } } }, CTX);
+  assert.equal(c2.items[0].nesting.editado, false);
+  assert.ok(c2.items[0].nesting.manualDescartado);
+});
+
+test('mover hacia abajo agranda el retazo que la OT da de alta', () => {
+  const ch = { w: 3000, h: 1500, piezas: [
+    { id: 'p', x: 100, y: 100, w: 300, h: 200, rot: 0 },
+    { id: 'p', x: 600, y: 900, w: 300, h: 200, rot: 0 },
+  ] };
+  const res = intentar(ch, 1, (c) => moverPieza(c, 1, 0, -800), { p: PLACA_M }, OPTS_M);
+  assert.ok(res.ok);
+  cerca(res.chapa.alturaOcupada, 300, 1e-9);
 });
 
 grupo('Linea comun aplicada al precio');
