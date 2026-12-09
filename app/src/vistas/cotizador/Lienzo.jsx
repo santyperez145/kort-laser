@@ -7,12 +7,12 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import { Ruler, Box, Grid3x3, Download, Route, Frame, Grid2x2, Gift, Loader2, Combine, Puzzle, Move, RotateCcw, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Ruler, Box, Grid3x3, Download, Route, Frame, Grid2x2, Gift, Loader2, Combine, Puzzle, Move, RotateCcw, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { usarCotizador } from './contexto';
 import { descargarDXFItem, descargarDXFNesting } from './acciones';
-import { rellenoSinCosto, nest } from '@core/nesting.js';
+import { rellenoSinCosto, nest, intentosDeBusqueda } from '@core/nesting.js';
 import { evaluarLineaComun, explicarLineaComun } from '@core/linea-comun.js';
 import { intentar, moverPieza, girarPieza, alternarBloqueo, claveManual } from '@core/nesting-manual.js';
 import { Visor2D } from '@/componentes/visores/Visor2D';
@@ -225,14 +225,70 @@ export function Lienzo() {
     if (!puedeEditar) setEditando(false);
   }, [puedeEditar]);
 
+  /** Las piezas del programa que se está mirando: el ítem solo o su grupo. */
+  const miembrosDelPrograma = () => {
+    const n = r.nesting;
+    const conForma = resueltos.filter((x) => x.shape);
+    return n.compartido
+      ? n.miembros.map((m) => ({ id: m.id, shape: conForma[m.indice]?.shape, cantidad: m.cantidad, nombre: conForma[m.indice]?.nombre }))
+      : [{ id: 'p', shape: resuelto.shape, cantidad: r.cantidad, nombre: item.nombre }];
+  };
+
+  const guardarLayout = (miembros, layout, origen) => {
+    const prod = config.produccion;
+    const opts = { separacion: prod.separacionPiezas, margen: prod.margenChapa };
+    const n = r.nesting;
+    const guardado = { clave: claveManual({ miembros, chapa: n.chapa, ...opts }), layout, origen };
+    if (n.compartido) actualizarDoc({ nestingManual: { ...(doc.nestingManual || {}), [n.grupo]: guardado } });
+    else actualizarItem(sel, { nestingManual: guardado });
+  };
+
+  /* Búsqueda de un anidado mejor, en un Web Worker: son segundos de cálculo.
+     El resultado se guarda como un layout manual, así pasa por la MISMA
+     revalidación exacta y llega igual a la OT y al DXF. Si no mejora, no se
+     guarda nada. */
+  const [buscando, setBuscando] = useState(false);
+  const buscarMejor = () => {
+    if (!r?.nesting?.layout?.length || buscando) return;
+    const miembros = miembrosDelPrograma();
+    const prod = config.produccion;
+    const total = miembros.reduce((a, m) => a + m.cantidad, 0);
+    const antes = { chapas: r.nesting.compartido ? r.nesting.chapasGrupo : r.nesting.chapas, alto: r.nesting.layout.at(-1)?.alturaOcupada };
+    setBuscando(true);
+    const w = new Worker(new URL('../../trabajadores/optimizar-nesting.js', import.meta.url), { type: 'module' });
+    w.onmessage = (e) => {
+      w.terminate();
+      setBuscando(false);
+      if (!e.data.ok) return toast.error('La búsqueda falló: ' + e.data.error);
+      const res = e.data.r;
+      const chapasAhora = res.cantidadChapas;
+      const mejoroChapas = chapasAhora < antes.chapas;
+      const mejoroRetazo = chapasAhora === antes.chapas && (res.chapas.at(-1)?.alturaOcupada ?? Infinity) < (antes.alto ?? 0) - 1;
+      if (!res.busqueda?.mejoro || !(mejoroChapas || mejoroRetazo) || res.noEntran?.length) {
+        return toast.info('No encontré un anidado mejor que el actual.');
+      }
+      guardarLayout(miembros, res.chapas, 'busqueda');
+      toast.success(mejoroChapas
+        ? `Anidado mejor: ${antes.chapas - chapasAhora} chapa(s) menos.`
+        : `Anidado mejor: la última chapa deja ${Math.round((antes.alto - res.chapas.at(-1).alturaOcupada))} mm más de retazo entero.`);
+    };
+    w.onerror = () => { w.terminate(); setBuscando(false); toast.error('La búsqueda falló.'); };
+    w.postMessage({
+      items: miembros.map((m) => {
+        const b = shapeBBox(m.shape);
+        return { id: m.id, nombre: m.nombre || 'Pieza', w: b.w, h: b.h, cantidad: m.cantidad, shape: m.shape };
+      }),
+      chapa: r.nesting.chapa,
+      opts: { separacion: prod.separacionPiezas, margen: prod.margenChapa, formaReal: prod.nestingFormaReal !== false, calidad: 'maxima' },
+      busqueda: { intentos: intentosDeBusqueda(total), semilla: 1 },
+    });
+  };
+
   const editarChapa = (accion, i) => {
     const prod = config.produccion;
     const opts = { separacion: prod.separacionPiezas, margen: prod.margenChapa };
     const n = r.nesting;
-    const conForma = resueltos.filter((x) => x.shape);
-    const miembros = n.compartido
-      ? n.miembros.map((m) => ({ id: m.id, shape: conForma[m.indice]?.shape, cantidad: m.cantidad }))
-      : [{ id: 'p', shape: resuelto.shape, cantidad: r.cantidad }];
+    const miembros = miembrosDelPrograma();
     const formas = Object.fromEntries(miembros.map((m) => [m.id, m.shape]));
     const layout = n.layout;
     const chapa = layout[chapaVista];
@@ -249,12 +305,7 @@ export function Lienzo() {
       }
       nueva = res.chapa;
     }
-    const guardado = {
-      clave: claveManual({ miembros, chapa: n.chapa, ...opts }),
-      layout: layout.map((c, k) => (k === chapaVista ? nueva : c)),
-    };
-    if (n.compartido) actualizarDoc({ nestingManual: { ...(doc.nestingManual || {}), [n.grupo]: guardado } });
-    else actualizarItem(sel, { nestingManual: guardado });
+    guardarLayout(miembros, layout.map((c, k) => (k === chapaVista ? nueva : c)), 'manual');
   };
 
   const calcularLineaComun = () => {
@@ -316,6 +367,12 @@ export function Lienzo() {
                   <Boton tam="sm" tono={editando ? 'corte' : 'neutro'} data-prueba="editar-nesting" onClick={() => setEditando((v) => !v)}>
                     <Move />
                     {editando ? 'Listo' : 'Editar a mano'}
+                  </Boton>
+                ) : null}
+                {pestania === 'nest' && puedeEditar ? (
+                  <Boton tam="sm" data-prueba="buscar-nesting" onClick={buscarMejor} disabled={buscando}>
+                    {buscando ? <Loader2 className="animate-spin" /> : <Sparkles />}
+                    {buscando ? 'Buscando…' : 'Buscar mejor'}
                   </Boton>
                 ) : null}
                 {pestania === 'nest' && hayManual ? (
@@ -426,7 +483,7 @@ export function Lienzo() {
                     : `${num(r.nesting.chapas, 0)} chapa(s)`} ·
                   aprovechamiento {pct(r.nesting.aprovechamiento * 100, 1)} · anidado por{' '}
                   {r.nesting.metodo || 'rectángulo'}
-                  {r.nesting.editado ? ' · editado a mano' : ''}
+                  {r.nesting.editado ? (r.nesting.origenManual === 'busqueda' ? ' · optimizado por búsqueda' : ' · editado a mano') : ''}
                 </div>
               ) : null}
               {r?.nesting?.compartido ? (

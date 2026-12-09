@@ -508,6 +508,13 @@ por ocupar la máquina, y el aviso es de error.
   automático y se avisa: nunca se "acomoda" de oficio. El visor no decide
   nada: devuelve la pieza a su lugar y se redibuja con lo que diga el núcleo.
 
+- **"Buscar mejor" no es otro precio: es un layout manual.** El resultado de
+  `optimizarNesting()` se guarda como `nestingManual` con `origen:
+  'busqueda'` y se revalida entero como cualquier edición. La búsqueda es
+  determinística (semilla + intentos fijos) y arranca de `nest()`: si no lo
+  supera en el puntaje completo, devuelve exactamente lo de `nest()`. No
+  cambiar eso por un límite de tiempo.
+
 - **La separación del nesting por forma real va en los CUATRO sentidos.**
   `perfilar()` dilataba sólo las columnas: las piezas quedaban a 5 mm de
   costado y apoyadas una sobre otra con luz cero (filas de placas de 200 mm

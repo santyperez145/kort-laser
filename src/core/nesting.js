@@ -611,8 +611,11 @@ function nestFormaReal(items, chapa, opts) {
     const esCircular = esCasiCircular(base);
 
     let angulos;
+    const elegidos = opts.rotacionesPorItem?.[it.id];
     if (it.rotable === false) angulos = [0];
     else if (esCircular) angulos = [0];
+    // La búsqueda de `optimizarNesting` prueba juegos de giros por pieza
+    else if (elegidos?.length) angulos = [...elegidos];
     else if (esCasiRectangular) angulos = [0, 90];
     else {
       angulos = [...rotaciones];
@@ -649,7 +652,12 @@ function nestFormaReal(items, chapa, opts) {
     alto: (a, b) => b.h - a.h || b.w - a.w,
     ancho: (a, b) => b.w - a.w || b.h - a.h,
   };
-  cola.sort(ORDENES[opts.orden] || ORDENES.lado);
+  const orden = ORDENES[opts.orden] || ORDENES.lado;
+  // Con `prioridad` (de la búsqueda) primero va el tipo de pieza que se pide;
+  // adentro de cada tipo, el orden de siempre.
+  cola.sort(opts.prioridad
+    ? (a, b) => (opts.prioridad[a.id] ?? 0) - (opts.prioridad[b.id] ?? 0) || orden(a, b)
+    : orden);
 
   const chapas = [];
   const noEntran = [];
@@ -933,6 +941,15 @@ function nestSinCache(items, chapa, opts = {}) {
       || nestRectangular(items, chapa, opts);
   }
 
+  return cerrarAnidado(r, items, chapa, opts, { calidad, intentos: variantes.length });
+}
+
+/**
+ * Del resultado crudo de un motor al anidado que usa el resto del sistema:
+ * aprovechamientos, área consumida y, al final, las piezas sueltas de la
+ * última chapa metidas en los agujeros de las demás.
+ */
+function cerrarAnidado(r, items, chapa, opts, { calidad, intentos }) {
   const areaChapa = chapa.w * chapa.h;
   const totalPedidas = items.reduce((a, i) => a + (i.cantidad || 1), 0);
   const colocadas = r.chapas.reduce((a, c) => a + c.piezas.length, 0);
@@ -953,7 +970,7 @@ function nestSinCache(items, chapa, opts = {}) {
     areaConsumidaTotal: areaUsadaTotal,
     piezasPedidas: totalPedidas,
     calidad,
-    intentos: variantes.length,
+    intentos,
   };
 
   /**
@@ -1077,4 +1094,166 @@ export function compararMetodos(items, chapa, opts = {}) {
       ? ((forma.aprovechamientoGlobal - rect.aprovechamientoGlobal) / rect.aprovechamientoGlobal) * 100
       : 0,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Segunda generación: búsqueda sobre el motor de siempre              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Generador pseudoaleatorio con semilla (mulberry32). La búsqueda TIENE que
+ * ser reproducible: el mismo presupuesto con los mismos datos tiene que dar
+ * el mismo layout hoy y mañana, o el número de chapas que se cotizó no es el
+ * que la OT corta. Nada de `Math.random()` ni de cortar por reloj.
+ */
+function azar(semilla) {
+  let a = semilla >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Puntaje de un anidado crudo, de más importante a menos: piezas que no
+ * entraron, chapas, área de la última chapa (que quede lo más vacía posible,
+ * igual que en `mejorDe`) y, a igualdad de todo eso, la altura que ocupa la
+ * última chapa: más baja es una franja de retazo entera más grande.
+ */
+function puntajeCrudo(r) {
+  const ultima = r.chapas[r.chapas.length - 1];
+  const alto = ultima ? ultima.alturaOcupada ?? 0 : 0;
+  return [r.noEntran?.length || 0, r.chapas.length, Math.round(ultima?.areaUsada ?? 0), Math.round(alto * 10) / 10];
+}
+
+function mejorQue(a, b) {
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] < b[i]) return true;
+    if (a[i] > b[i]) return false;
+  }
+  return false;
+}
+
+const GIROS = [0, 90, 180, 270, 45, 135, 225, 315];
+
+/**
+ * Anidado con búsqueda: además de las variantes fijas de `nest()`, prueba
+ * combinaciones de giros por pieza, pesos de colocación y orden de los tipos
+ * de pieza, y se queda con la mejor. Es el lugar del "algoritmo genético" o
+ * del "recocido simulado" de los motores comerciales, hecho como búsqueda
+ * local con reinicios sobre el decodificador que ya existe.
+ *
+ * Tres reglas que no se aflojan:
+ *
+ * 1. **Nunca peor que `nest()`.** El punto de partida es el resultado de
+ *    `nest()` con la misma calidad, y sólo se reemplaza si la búsqueda lo
+ *    supera en el puntaje completo. Es la misma garantía que la variante
+ *    conservadora en el multi-arranque.
+ * 2. **Reproducible.** Semilla fija y cantidad fija de intentos; nunca un
+ *    límite por tiempo, que daría layouts distintos según la PC.
+ * 3. **Respeta `rotable: false`.** Una pieza que no se puede girar (laminado,
+ *    grabado con sentido) no gira por más que la búsqueda lo pida.
+ *
+ * @param {Object} busqueda  { intentos = 24, semilla = 1 }
+ * @returns el mismo objeto que `nest()`, más `busqueda: { intentos, mejoro }`
+ */
+export function optimizarNesting(items, chapa, opts = {}, busqueda = {}) {
+  const intentos = Math.max(0, Math.round(busqueda.intentos ?? 24));
+  const base = nest(items, chapa, { ...opts, calidad: opts.calidad || 'maxima' });
+  const sinCambio = { ...base, busqueda: { intentos: 0, mejoro: false } };
+  if (!intentos || base.metodo !== 'forma real' || opts.formaReal === false) return sinCambio;
+
+  const conArea = items.map((i) =>
+    i.areaReal != null || !i.shape ? i : { ...i, areaReal: shapeArea(i.shape) }
+  );
+  const ids = conArea.map((i) => i.id);
+  const rnd = azar(busqueda.semilla ?? 1);
+  const elegir = (arr) => arr[Math.floor(rnd() * arr.length)];
+
+  /* Una "solución" son los parámetros con que se corre el decodificador:
+     qué giros prueba cada tipo de pieza, los pesos de colocación y en qué
+     orden entran los tipos. */
+  const aleatoria = () => ({
+    giros: Object.fromEntries(ids.map((id) => [id, subconjuntoGiros()])),
+    pesos: { y: 1, hueco: Math.round(rnd() * 100) / 100, alto: Math.round(rnd() * 30) / 100 },
+    prioridad: Object.fromEntries(ids.map((id) => [id, rnd()])),
+    orden: elegir(['lado', 'area', 'alto', 'ancho']),
+  });
+  function subconjuntoGiros() {
+    const n = 1 + Math.floor(rnd() * 4);
+    const set = new Set([0]);
+    while (set.size < n) set.add(elegir(GIROS));
+    return [...set].sort((a, b) => a - b);
+  }
+  const mutar = (s) => {
+    const t = { ...s, giros: { ...s.giros }, pesos: { ...s.pesos }, prioridad: { ...s.prioridad } };
+    const que = rnd();
+    if (que < 0.45) {
+      t.giros[elegir(ids)] = subconjuntoGiros();
+    } else if (que < 0.75) {
+      t.pesos.hueco = Math.max(0, Math.min(1, Math.round((t.pesos.hueco + (rnd() - 0.5) * 0.4) * 100) / 100));
+      t.pesos.alto = Math.max(0, Math.min(0.3, Math.round((t.pesos.alto + (rnd() - 0.5) * 0.12) * 100) / 100));
+    } else if (que < 0.9 && ids.length > 1) {
+      t.prioridad[elegir(ids)] = rnd();
+    } else {
+      t.orden = elegir(['lado', 'area', 'alto', 'ancho']);
+    }
+    return t;
+  };
+  const correr = (s) => {
+    try {
+      return nestFormaReal(conArea, chapa, {
+        ...opts, rotacionLibre: true, orden: s.orden, pesos: s.pesos,
+        rotacionesPorItem: s.giros, prioridad: ids.length > 1 ? s.prioridad : null,
+      });
+    } catch {
+      return null;
+    }
+  };
+
+  /* Búsqueda local con reinicios: se mejora una solución mutándola de a un
+     aspecto; si se estanca, se arranca otra al azar. Se aceptan empates para
+     poder cruzar mesetas, que en nesting son la regla: muchas combinaciones
+     dan la misma cantidad de chapas. */
+  let mejor = null;
+  let actual = null;
+  let estancado = 0;
+  for (let k = 0; k < intentos; k++) {
+    const cand = !actual || estancado >= 5 ? aleatoria() : mutar(actual.s);
+    if (!actual || estancado >= 5) estancado = 0;
+    const r = correr(cand);
+    if (!r) continue;
+    const p = puntajeCrudo(r);
+    if (!actual || !mejorQue(actual.p, p)) {
+      if (actual && !mejorQue(p, actual.p)) estancado++;
+      else estancado = 0;
+      actual = { s: cand, r, p };
+    } else {
+      estancado++;
+    }
+    if (!mejor || mejorQue(p, mejor.p)) mejor = { s: cand, r, p };
+  }
+  if (!mejor) return sinCambio;
+
+  const final = cerrarAnidado(mejor.r, conArea, chapa, opts, {
+    calidad: base.calidad, intentos: base.intentos + intentos,
+  });
+  // Se compara ya cerrado (con los huecos aprovechados) contra `nest()`
+  const pf = puntajeCrudo({ chapas: final.chapas, noEntran: final.noEntran });
+  const pb = puntajeCrudo({ chapas: base.chapas, noEntran: base.noEntran });
+  if (!mejorQue(pf, pb)) return { ...sinCambio, busqueda: { intentos, mejoro: false } };
+  return { ...final, busqueda: { intentos, mejoro: true, parametros: mejor.s } };
+}
+
+/**
+ * Cuántos intentos de búsqueda según el tamaño del lote. Fijo por cantidad
+ * de piezas, nunca por tiempo: así el resultado es el mismo en cualquier PC.
+ */
+export function intentosDeBusqueda(totalPiezas) {
+  if (totalPiezas <= 150) return 40;
+  if (totalPiezas <= 400) return 24;
+  return 12;
 }

@@ -3611,6 +3611,85 @@ test('el perfil se puede cotizar como ítem', () => {
 });
 
 /* ================================================================== */
+grupo('Nesting: búsqueda de un anidado mejor');
+
+const { optimizarNesting, intentosDeBusqueda } = await import('../src/core/nesting.js');
+const CHAPA_B = { w: 1500, h: 1000 };
+const OPTS_B = { margen: 10, separacion: 5 };
+const TRAPECIO = makeShape(polyline([[0, 0], [300, 0], [220, 150], [80, 150]], true));
+const ITEMS_TRAP = [{ id: 't', nombre: 'Trapecio', w: 300, h: 150, cantidad: 12, shape: TRAPECIO, areaReal: 220 * 150 }];
+
+/** Lo que la búsqueda tiene que mejorar: chapas primero, después la última. */
+const puntajeB = (r) => [r.noEntran?.length || 0, r.cantidadChapas, Math.round(r.chapas.at(-1)?.alturaOcupada || 0)];
+const noPeor = (a, b) => {
+  for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return a[k] < b[k];
+  return true;
+};
+
+test('la búsqueda encuentra un anidado mejor y sigue siendo cortable', () => {
+  // Medido: 12 trapecios en 1500×1000 dejan la última chapa ocupada hasta
+  // 556 mm con nest(); la búsqueda la baja a 475 mm (más retazo entero).
+  const base = nest(ITEMS_TRAP, CHAPA_B, { ...OPTS_B, calidad: 'maxima' });
+  const r = optimizarNesting(ITEMS_TRAP, CHAPA_B, OPTS_B, { intentos: 12, semilla: 1 });
+  assert.equal(r.busqueda.mejoro, true);
+  assert.ok(noPeor(puntajeB(r), puntajeB(base)));
+  assert.ok(r.chapas.at(-1).alturaOcupada < base.chapas.at(-1).alturaOcupada - 1);
+  assert.equal(r.chapas.reduce((a, c) => a + c.piezas.length, 0), 12);
+  // Mismo validador exacto que el editor manual: nada se toca ni se sale
+  for (const ch of r.chapas) assert.deepEqual(validarChapa(ch, { t: TRAPECIO }, OPTS_B), []);
+});
+
+test('la búsqueda nunca devuelve algo peor que nest()', () => {
+  const formas = [
+    ['ele', makeShape(polyline([[0, 0], [300, 0], [300, 60], [60, 60], [60, 220], [0, 220]], true)), 300, 220, 27600, 12],
+    ['tri', makeShape(polyline([[0, 0], [240, 0], [120, 200]], true)), 240, 200, 24000, 12],
+  ];
+  for (const [id, shape, w, h, areaReal, cantidad] of formas) {
+    const items = [{ id, nombre: id, w, h, cantidad, shape, areaReal }];
+    const base = nest(items, CHAPA_B, { ...OPTS_B, calidad: 'maxima' });
+    const r = optimizarNesting(items, CHAPA_B, OPTS_B, { intentos: 6, semilla: 2 });
+    assert.ok(noPeor(puntajeB(r), puntajeB(base)), `${id}: ${puntajeB(r)} contra ${puntajeB(base)}`);
+    if (!r.busqueda.mejoro) assert.deepEqual(r.chapas, base.chapas, 'sin mejora devuelve el de nest()');
+  }
+});
+
+test('la búsqueda es reproducible: misma semilla, mismo layout', () => {
+  const a = optimizarNesting(ITEMS_TRAP, CHAPA_B, OPTS_B, { intentos: 6, semilla: 7 });
+  const b = optimizarNesting(ITEMS_TRAP, CHAPA_B, OPTS_B, { intentos: 6, semilla: 7 });
+  assert.deepEqual(a.chapas, b.chapas);
+});
+
+test('la búsqueda respeta las piezas que no se pueden girar', () => {
+  const items = ITEMS_TRAP.map((i) => ({ ...i, rotable: false }));
+  const r = optimizarNesting(items, CHAPA_B, OPTS_B, { intentos: 6, semilla: 1 });
+  assert.ok(r.chapas.flatMap((c) => c.piezas).every((p) => !p.rot), 'ninguna pieza girada');
+});
+
+test('sin forma real o sin intentos no busca nada', () => {
+  const rect = optimizarNesting(ITEMS_TRAP, CHAPA_B, { ...OPTS_B, formaReal: false }, { intentos: 6 });
+  assert.deepEqual(rect.busqueda, { intentos: 0, mejoro: false });
+  const cero = optimizarNesting(ITEMS_TRAP, CHAPA_B, OPTS_B, { intentos: 0 });
+  assert.deepEqual(cero.busqueda, { intentos: 0, mejoro: false });
+  // Lotes grandes, menos intentos: cada uno tarda más
+  assert.ok(intentosDeBusqueda(100) > intentosDeBusqueda(300));
+  assert.ok(intentosDeBusqueda(300) > intentosDeBusqueda(1000));
+});
+
+test('el layout buscado se guarda como manual y la cotización lo usa', () => {
+  const item = { nombre: 'Trapecio', shape: TRAPECIO, materialId: 'acero-sae1010', espesor: 2, cantidad: 30 };
+  const auto = cotizarItem(item, CTX);
+  const chapa = auto.nesting.chapa;
+  const opts = { separacion: DEFAULT_CONFIG.produccion.separacionPiezas, margen: DEFAULT_CONFIG.produccion.margenChapa };
+  const r = optimizarNesting([{ id: 'p', nombre: 'Trapecio', w: 300, h: 150, cantidad: 30, shape: TRAPECIO, areaReal: 220 * 150 }],
+    chapa, opts, { intentos: 4, semilla: 1 });
+  const clave = claveManual({ shape: TRAPECIO, cantidad: 30, chapa, ...opts });
+  const con = cotizarItem({ ...item, nestingManual: { clave, layout: r.chapas, origen: 'busqueda' } }, CTX);
+  assert.equal(con.nesting.editado, true, con.nesting.manualDescartado);
+  assert.equal(con.nesting.origenManual, 'busqueda');
+  assert.equal(auto.nesting.origenManual, null);
+});
+
+/* ================================================================== */
 grupo('Nesting: rotación y acomodado');
 
 const { PESOS, angulosMinimaArea } = await import('../src/core/nesting.js');
