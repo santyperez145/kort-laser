@@ -456,6 +456,46 @@ try {
     assert.equal((await api('ordenes')).length, 1);
   });
   /* ================================================================== */
+  grupo('Seguimiento de presupuestos');
+
+  await test('el presupuesto agendado aparece para llamar, se registra el contacto y se pierde con motivo', async () => {
+    const json = { 'Content-Type': 'application/json' };
+    const p = await api('presupuestos', { method: 'POST', headers: json,
+      body: JSON.stringify({ cliente: { nombre: 'Cliente seguimiento e2e', telefono: '0380 15 4123456' }, estado: 'enviado', items: [], resumen: { total: 123456 } }) });
+    const hoy = new Date().toISOString().slice(0, 10);
+    await api(`presupuestos/${p.id}/seguimiento`, { method: 'POST', headers: json, body: JSON.stringify({ nota: 'Llamar hoy', proximoContacto: hoy }) });
+
+    await ir('/presupuestos');
+    const fila = pagina.locator('[data-prueba="seguimiento-fila"]', { hasText: 'Cliente seguimiento e2e' });
+    await fila.waitFor();
+    assert.match(await fila.innerText(), /Agendado/);
+    await fila.locator('[data-prueba="registrar-contacto"]').click();
+    await pagina.locator('[data-prueba="contacto-nota"]').fill('Lo ve con el ingeniero');
+    await pagina.getByRole('button', { name: '+5 días' }).click();
+    await pagina.getByRole('button', { name: /Guardar contacto/ }).click();
+    await esperarAviso('Contacto registrado');
+    await fila.waitFor({ state: 'detached' });
+    const guardado = await api(`presupuestos/${p.id}`);
+    assert.equal(guardado.seguimiento.length, 2);
+    assert.equal(guardado.seguimiento[1].nota, 'Lo ve con el ingeniero');
+    assert.ok(guardado.proximoContacto > hoy);
+
+    await pagina.locator('[data-prueba="ver-cierre"]').click();
+    await pagina.locator('[data-prueba="cierre"]').getByText('Cliente seguimiento e2e').waitFor();
+
+    // Marcarlo perdido pide el motivo
+    const filaLista = pagina.locator('tr', { hasText: 'Cliente seguimiento e2e' });
+    await filaLista.getByRole('combobox').click();
+    await pagina.getByRole('option', { name: 'Rechazado' }).click();
+    await pagina.locator('[data-prueba="confirmar-perdido"]').click();
+    await esperarAviso('Estado actualizado');
+    const perdido = await api(`presupuestos/${p.id}`);
+    assert.equal(perdido.estado, 'rechazado');
+    assert.equal(perdido.motivoPerdida, 'precio');
+    await api(`presupuestos/${p.id}`, { method: 'DELETE' });
+  });
+
+  /* ================================================================== */
   grupo('Producción: tandas de varias OT');
 
   await test('dos OT con chapas a medias se juntan en una tanda desde Producción', async () => {

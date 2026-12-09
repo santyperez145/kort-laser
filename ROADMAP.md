@@ -733,9 +733,16 @@ Los cambios quedan preparados sobre la copia de trabajo y recién impactan al
 tocar **Guardar cambios**, usando el mismo endpoint que ya registra el historial
 de precios. No hay camino paralelo.
 
-### 📋 3.3 Seguimiento de presupuestos
+### ✅ 3.3 Seguimiento de presupuestos
 
-Avisar cuáles están por vencer, cuáles no tuvieron respuesta en X días, y
+Hecho el 2026-12-09: en Presupuestos, "Para llamar hoy" (agendados, por vencer,
+sin respuesta, vencidos) con WhatsApp armado y registro de contacto con fecha
+para volver a llamar; motivo obligatorio al marcar perdido; tasa de cierre por
+cantidad, por plata y por cliente. El reajuste por inflación sigue siendo
+abrir el presupuesto: `evaluarVigencia()` ya dice si cubre y a cuánto habría
+que llevarlo.
+
+Pedido original: avisar cuáles están por vencer, cuáles no tuvieron respuesta en X días, y
 permitir reajustar por inflación con un clic (recalcular con los precios de hoy
 manteniendo la geometría).
 

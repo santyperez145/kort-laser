@@ -30,6 +30,7 @@ import {
   normalizarRetazo,
   reservarRetazos,
 } from './src/core/retazos.js';
+import { MOTIVOS_PERDIDA } from './src/core/seguimiento.js';
 import { normalizarMuestra, resumirTelemetria, serieTelemetria, recorridoCabezal } from './src/core/telemetria.js';
 import { actividadMaquina } from './src/core/actividad-maquina.js';
 import { aplicarEventoTaller } from './src/core/produccion.js';
@@ -496,7 +497,7 @@ api.post('/ordenes/aprobar', (req, res) => {
       orden.numero = db.siguienteNumero('OT');
       db.escribir('retazos', reserva.retazos, req.operario);
       const creada = db.crear('ordenes', orden, req.operario);
-      db.actualizar('presupuestos', presupuesto.id, { estado: 'aprobado' }, req.operario);
+      db.actualizar('presupuestos', presupuesto.id, cambiosDePresupuesto(presupuesto, { estado: 'aprobado' }), req.operario);
       return { orden: creada, reservadas: reserva.reservadas };
     });
     res.status(201).json(salida);
@@ -713,6 +714,10 @@ api.post('/:recurso', (req, res, siguiente) => {
   if (!COLECCIONES.includes(recurso)) return siguiente();
   const body = { ...req.body };
   if (recurso === 'presupuestos' && !body.numero) body.numero = db.siguienteNumero('P');
+  if (recurso === 'presupuestos') {
+    delete body.seguimiento;
+    Object.assign(body, cambiosDePresupuesto(null, body));
+  }
   if (recurso === 'ordenes' && !body.numero) body.numero = db.siguienteNumero('OT');
   res.status(201).json(db.crear(recurso, body, req.operario));
 });
@@ -787,6 +792,26 @@ api.put('/ordenes/:id', (req, res, siguiente) => {
   }
 });
 
+/**
+ * Las fechas de cambio de estado las pone el servidor y nadie más: el
+ * seguimiento ("sin respuesta hace 5 días") sale de acá, y un reloj de tablet
+ * mal puesto no puede inventar urgencias. Por lo mismo, `historialEstados` y
+ * `seguimiento` que vengan del navegador se ignoran: el cotizador guarda el
+ * presupuesto entero y pisaría los contactos cargados desde la lista.
+ */
+function cambiosDePresupuesto(actual, cuerpo = {}) {
+  const { historialEstados: _h, seguimiento: _s, ...cambios } = cuerpo || {};
+  const antes = actual?.estado || null;
+  const despues = cambios.estado ?? antes ?? 'borrador';
+  const historial = Array.isArray(actual?.historialEstados) ? actual.historialEstados : [];
+  if (despues !== antes) {
+    cambios.historialEstados = [...historial, { estado: despues, fecha: new Date().toISOString() }];
+  }
+  // Un presupuesto que deja de estar enviado ya no espera llamado
+  if (despues !== 'enviado' && actual?.proximoContacto) cambios.proximoContacto = null;
+  return cambios;
+}
+
 // Una aprobacion sin OT dejaria el presupuesto vendido pero sin material
 // reservado. La unica entrada valida es "Pasar a produccion".
 api.put('/presupuestos/:id', (req, res, siguiente) => {
@@ -796,7 +821,28 @@ api.put('/presupuestos/:id', (req, res, siguiente) => {
     const tieneOrden = db.lista('ordenes').some((x) => x.presupuestoId === actual.id);
     if (!tieneOrden) return res.status(409).json({ error: 'Aprobá desde "Pasar a producción" para crear la OT y reservar el material.' });
   }
-  res.json(db.actualizar('presupuestos', actual.id, req.body, req.operario));
+  if (req.body?.motivoPerdida != null && !MOTIVOS_PERDIDA.some((m) => m.id === req.body.motivoPerdida)) {
+    return res.status(400).json({ error: 'Motivo de pérdida desconocido.' });
+  }
+  res.json(db.actualizar('presupuestos', actual.id, cambiosDePresupuesto(actual, req.body), req.operario));
+});
+
+const esquemaSeguimiento = z.object({
+  nota: z.string().trim().max(500).default(''),
+  proximoContacto: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+});
+
+/** Un contacto con el cliente es UNA acción: no se manda el presupuesto entero. */
+api.post('/presupuestos/:id/seguimiento', (req, res) => {
+  const actual = db.obtener('presupuestos', req.params.id);
+  if (!actual) return res.status(404).json({ error: 'No existe' });
+  const body = validar(esquemaSeguimiento, req.body);
+  const contacto = { fecha: new Date().toISOString(), nota: body.nota, operario: req.operario || null };
+  const cambios = {
+    seguimiento: [...(Array.isArray(actual.seguimiento) ? actual.seguimiento : []), contacto],
+    proximoContacto: body.proximoContacto ?? null,
+  };
+  res.json(db.actualizar('presupuestos', actual.id, cambios, req.operario));
 });
 
 api.put('/:recurso/:id', (req, res, siguiente) => {
