@@ -1,0 +1,413 @@
+/**
+ * KORT - Verificación de la API
+ *
+ * Levanta el servidor de verdad (Express + SQLite) sobre una carpeta temporal
+ * y le pega por HTTP, como lo hace la interfaz. Lo que se prueba acá no es el
+ * cálculo —eso es `tests/run.js`— sino lo que pasa entre el navegador y el
+ * disco: que un guardado parcial no borre la calibración, que aprobar cree la
+ * OT y reserve el retazo en una sola transacción, que dos tablets no se pisen
+ * y que lo que entra de afuera (archivos, telemetría) no salga de su lugar.
+ *
+ *   node tests/api.js
+ *
+ * Nunca toca `data/` ni `salidas/`: las carpetas se crean en el temporal del
+ * sistema y se borran al terminar, pase lo que pase.
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { makeShape, rect } from '../src/core/geometry.js';
+import { DEFAULT_MATERIALS } from '../src/core/materials.js';
+import { DEFAULT_MACHINE, DEFAULT_PLEGADORA } from '../src/core/cutting.js';
+import { cotizarPresupuesto, DEFAULT_CONFIG } from '../src/core/pricing.js';
+import { crearPlanProduccion } from '../src/core/produccion.js';
+import { requerimientosDeCotizacion } from '../src/core/reposicion.js';
+
+// Las rutas se fijan ANTES de importar el servidor: las lee al cargarse.
+const dirTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kort-api-'));
+process.env.KORT_DATA_DIR = path.join(dirTmp, 'data');
+process.env.KORT_SALIDAS_DIR = path.join(dirTmp, 'salidas');
+delete process.env.KORT_MACHINE_TOKEN;
+fs.mkdirSync(process.env.KORT_DATA_DIR, { recursive: true });
+
+const { default: app } = await import('../server.js');
+const servidor = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
+const BASE = `http://127.0.0.1:${servidor.address().port}/api`;
+
+let ok = 0;
+let fallos = 0;
+const errores = [];
+
+async function test(nombre, fn) {
+  try {
+    await fn();
+    ok++;
+    console.log(`  \x1b[32m✓\x1b[0m ${nombre}`);
+  } catch (e) {
+    fallos++;
+    errores.push({ nombre, e });
+    console.log(`  \x1b[31m✗\x1b[0m ${nombre}`);
+    console.log(`      ${e.message.split('\n')[0]}`);
+  }
+}
+
+function grupo(t) {
+  console.log(`\n\x1b[1m${t}\x1b[0m`);
+}
+
+/** Pedido JSON. Devuelve `{ status, body }` sin tirar en 4xx: eso es lo que se prueba. */
+async function pedir(metodo, ruta, cuerpo, encabezados = {}) {
+  const r = await fetch(BASE + ruta, {
+    method: metodo,
+    headers: { 'content-type': 'application/json', ...encabezados },
+    body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo),
+  });
+  const texto = await r.text();
+  let body;
+  try { body = texto ? JSON.parse(texto) : null; } catch { body = texto; }
+  return { status: r.status, body };
+}
+
+const CTX = { materiales: DEFAULT_MATERIALS, maquinas: [DEFAULT_MACHINE, DEFAULT_PLEGADORA], config: DEFAULT_CONFIG };
+
+/**
+ * Un presupuesto armado igual que lo guarda `Cotizador.jsx`: precio, nesting,
+ * requerimientos de chapa y plan de producción salen de la MISMA cotización.
+ */
+function presupuestoDePrueba({ retazoId } = {}) {
+  const items = [
+    { nombre: 'Placa base', origen: 'dxf', shape: makeShape(rect(0, 0, 300, 200)), materialId: 'acero-sae1010', espesor: 3, cantidad: 4, ...(retazoId ? { retazoId } : {}) },
+    { nombre: 'Tapa', origen: 'dxf', shape: makeShape(rect(0, 0, 150, 100)), materialId: 'acero-sae1010', espesor: 3, cantidad: 6 },
+  ];
+  const coti = cotizarPresupuesto({ items }, CTX);
+  return {
+    cliente: 'Cliente de prueba',
+    estado: 'enviado',
+    items,
+    resumen: coti.resumen,
+    requerimientosChapa: requerimientosDeCotizacion(coti),
+    planProduccion: crearPlanProduccion(coti, items),
+  };
+}
+
+try {
+  /* ================================================================== */
+  grupo('Documentos de configuración');
+
+  await test('la base nueva arranca con materiales, máquinas y config de fábrica', async () => {
+    const mat = await pedir('GET', '/materiales');
+    assert.equal(mat.status, 200);
+    assert.ok(Array.isArray(mat.body) && mat.body.length > 0);
+    assert.ok(mat.body.every((m) => m.procesos && Object.keys(m.procesos).length), 'todo material trae tablas por gas');
+    const maq = await pedir('GET', '/maquinas');
+    assert.ok(maq.body.some((m) => m.id === DEFAULT_MACHINE.id));
+    const cfg = await pedir('GET', '/config');
+    assert.equal(typeof cfg.body.comercial?.margen, 'number');
+  });
+
+  await test('PUT /config parcial FUSIONA: no borra empresa ni estructura', async () => {
+    const antes = (await pedir('GET', '/config')).body;
+    const r = await pedir('PUT', '/config', { comercial: { margen: 50 } });
+    assert.equal(r.status, 200);
+    const despues = (await pedir('GET', '/config')).body;
+    assert.equal(despues.comercial.margen, 50);
+    assert.deepEqual(despues.empresa, antes.empresa, 'la empresa sobrevive');
+    assert.deepEqual(despues.estructura, antes.estructura, 'la estructura de costos sobrevive');
+    assert.deepEqual(despues.produccion, antes.produccion, 'producción sobrevive');
+    await pedir('PUT', '/config', { comercial: { margen: antes.comercial.margen } });
+  });
+
+  await test('PUT /config rechaza lo que no es un objeto', async () => {
+    assert.equal((await pedir('PUT', '/config', [1, 2])).status, 400);
+  });
+
+  await test('materiales vacíos o sin id no se guardan', async () => {
+    const antes = (await pedir('GET', '/materiales')).body.length;
+    assert.equal((await pedir('PUT', '/materiales', [])).status, 400);
+    assert.equal((await pedir('PUT', '/materiales', [{ nombre: 'sin id', procesos: { O2: [] } }])).status, 400);
+    assert.equal((await pedir('GET', '/materiales')).body.length, antes, 'no se tocó nada');
+  });
+
+  await test('un material sin tablas por gas no se guarda (dejaría al cotizador sin calcular)', async () => {
+    const mats = (await pedir('GET', '/materiales')).body;
+    const roto = mats.map((m, i) => (i === 0 ? { ...m, procesos: {} } : m));
+    const r = await pedir('PUT', '/materiales', roto);
+    assert.equal(r.status, 400);
+    assert.match(r.body.error, /tablas de corte por gas/);
+  });
+
+  await test('restaurar de fábrica sólo acepta tablas conocidas', async () => {
+    assert.equal((await pedir('POST', '/restaurar', { tabla: 'presupuestos' })).status, 400);
+    assert.equal((await pedir('POST', '/restaurar', { tabla: 'maquinas' })).status, 200);
+  });
+
+  /* ================================================================== */
+  grupo('Presupuestos y numeración');
+
+  let presupuesto;
+  await test('crear un presupuesto le asigna número correlativo del servidor', async () => {
+    const a = await pedir('POST', '/presupuestos', presupuestoDePrueba());
+    const b = await pedir('POST', '/presupuestos', presupuestoDePrueba());
+    assert.equal(a.status, 201);
+    assert.ok(a.body.id && a.body.numero);
+    assert.notEqual(a.body.numero, b.body.numero);
+    presupuesto = a.body;
+    await pedir('DELETE', `/presupuestos/${b.body.id}`);
+  });
+
+  await test('el presupuesto vuelve igual: plan de producción y requerimientos intactos', async () => {
+    const r = await pedir('GET', `/presupuestos/${presupuesto.id}`);
+    assert.equal(r.status, 200);
+    assert.ok(r.body.planProduccion?.programas?.length >= 1);
+    assert.ok(r.body.requerimientosChapa.length >= 1);
+    assert.equal(r.body.resumen.total, presupuesto.resumen.total);
+  });
+
+  await test('un id inexistente da 404 y un recurso desconocido también', async () => {
+    assert.equal((await pedir('GET', '/presupuestos/no-existe')).status, 404);
+    assert.equal((await pedir('GET', '/facturas')).status, 404);
+  });
+
+  await test('no se puede aprobar un presupuesto "a mano" sin crear la OT', async () => {
+    const r = await pedir('PUT', `/presupuestos/${presupuesto.id}`, { estado: 'aprobado' });
+    assert.equal(r.status, 409);
+    assert.equal((await pedir('GET', `/presupuestos/${presupuesto.id}`)).body.estado, 'enviado');
+  });
+
+  await test('la búsqueda encuentra el presupuesto por cliente', async () => {
+    const r = await pedir('GET', '/presupuestos?q=cliente%20de%20prueba');
+    assert.ok(r.body.some((p) => p.id === presupuesto.id));
+  });
+
+  /* ================================================================== */
+  grupo('Aprobación → orden de trabajo');
+
+  let orden;
+  await test('aprobar crea la OT con la foto del plan vendido y marca el presupuesto', async () => {
+    const r = await pedir('POST', '/ordenes/aprobar', { presupuestoId: presupuesto.id });
+    assert.equal(r.status, 201);
+    orden = r.body.orden;
+    assert.ok(orden.numero);
+    assert.equal(orden.estado, 'pendiente');
+    assert.deepEqual(orden.planProduccion, presupuesto.planProduccion, 'la OT no recalcula el trabajo vendido');
+    assert.deepEqual(orden.requerimientosChapa, presupuesto.requerimientosChapa);
+    assert.equal((await pedir('GET', `/presupuestos/${presupuesto.id}`)).body.estado, 'aprobado');
+  });
+
+  await test('la OT no guarda costos ni margen del presupuesto en sus ítems', async () => {
+    for (const it of orden.items) {
+      assert.equal(it.costos, undefined);
+      assert.equal(it.precio, undefined);
+    }
+  });
+
+  await test('aprobar dos veces (respuesta perdida, reintento) no duplica la OT', async () => {
+    const r = await pedir('POST', '/ordenes/aprobar', { presupuestoId: presupuesto.id });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.repetido, true);
+    assert.equal(r.body.orden.id, orden.id);
+    const ots = (await pedir('GET', '/ordenes')).body.filter((o) => o.presupuestoId === presupuesto.id);
+    assert.equal(ots.length, 1);
+  });
+
+  await test('aprobar sin presupuestoId es 400 y uno inexistente es 404', async () => {
+    assert.equal((await pedir('POST', '/ordenes/aprobar', {})).status, 400);
+    assert.equal((await pedir('POST', '/ordenes/aprobar', { presupuestoId: 'nada' })).status, 404);
+  });
+
+  /* ================================================================== */
+  grupo('Taller y calidad (una acción por pedido)');
+
+  await test('clasificar una pieza persiste y queda firmada por el operario', async () => {
+    const programa = orden.planProduccion.programas[0];
+    const r = await pedir('PUT', `/ordenes/${orden.id}/taller`,
+      { tipo: 'clasificar', programaId: programa.id, chapaIndice: 0, piezaIndice: 0, estado: 'retirada' },
+      { 'x-kort-operario': '  Operario\t\tde   prueba ' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const guardada = (await pedir('GET', `/ordenes/${orden.id}`)).body;
+    assert.ok(guardada.taller, 'el estado de taller quedó guardado');
+    assert.match(JSON.stringify(guardada.taller), /"Operario de prueba"/, 'el operario queda saneado en una línea');
+  });
+
+  await test('dos acciones seguidas sobre piezas distintas no se pisan', async () => {
+    const programa = orden.planProduccion.programas[0];
+    const base = { tipo: 'clasificar', programaId: programa.id, chapaIndice: 0 };
+    await pedir('PUT', `/ordenes/${orden.id}/taller`, { ...base, piezaIndice: 1, estado: 'retirada' });
+    await pedir('PUT', `/ordenes/${orden.id}/taller`, { ...base, piezaIndice: 2, estado: 'retirada' });
+    const piezas = (await pedir('GET', `/ordenes/${orden.id}`)).body.taller.corte.programas[programa.id].piezas;
+    // Las tres clasificaciones (0, 1 y 2) tienen que seguir ahí.
+    for (const clave of ['0:0', '0:1', '0:2']) assert.equal(piezas[clave]?.estado, 'retirada', clave);
+  });
+
+  await test('confirmar la chapa física guarda el retazo UNA vez aunque se reintente', async () => {
+    const programa = orden.planProduccion.programas[0];
+    const chapa = programa.layout[0];
+    const evento = { tipo: 'confirmar-chapa', programaId: programa.id, chapaIndice: 0, origen: 'chapa-nueva',
+      lote: 'L-1', ubicacion: 'Rack A', w: chapa.w, h: chapa.h, guardarRetazo: true };
+    const a = await pedir('PUT', `/ordenes/${orden.id}/taller`, evento);
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    const b = await pedir('PUT', `/ordenes/${orden.id}/taller`, evento);
+    assert.equal(b.status, 200, 'el reintento idéntico no es un error');
+    const origen = `OT:${orden.id}:${programa.id}:0`;
+    const deEsta = (await pedir('GET', '/retazos')).body.filter((r) => r.origen === origen);
+    assert.ok(deEsta.length <= 1, 'nunca se da de alta dos veces la misma franja');
+    if (b.body.taller.corte.programas[programa.id].chapas[0].guardarRetazo) assert.equal(deEsta.length, 1);
+    const distinto = await pedir('PUT', `/ordenes/${orden.id}/taller`, { ...evento, lote: 'OTRO' });
+    assert.equal(distinto.status, 400, 'una confirmación diferente exige corrección explícita');
+  });
+
+  await test('un evento de taller inválido es 400 y no rompe la orden', async () => {
+    const r = await pedir('PUT', `/ordenes/${orden.id}/taller`, { tipo: 'inventado' });
+    assert.equal(r.status, 400);
+    assert.equal((await pedir('GET', `/ordenes/${orden.id}`)).status, 200);
+  });
+
+  await test('abrir una NC con posición rechaza la pieza en la MISMA transacción', async () => {
+    const programa = orden.planProduccion.programas[0];
+    const r = await pedir('PUT', `/ordenes/${orden.id}/calidad`, {
+      tipo: 'abrir-no-conformidad', id: 'nc-api', itemIndice: 0, programaId: programa.id,
+      chapaIndice: 0, piezaIndice: 3, causa: 'rebaba', accion: 'recortar', cantidad: 1, detalle: 'Canto',
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const o = (await pedir('GET', `/ordenes/${orden.id}`)).body;
+    assert.ok(o.calidad.noConformidades['nc-api']);
+    assert.match(JSON.stringify(o.taller), /rechazada/);
+  });
+
+  /* ================================================================== */
+  grupo('Retazos: reserva, consumo y liberación');
+
+  let retazoId;
+  let ordenRetazo;
+  await test('aprobar un presupuesto que usa un retazo lo reserva', async () => {
+    retazoId = 'ret-api-1';
+    const r = await pedir('PUT', '/retazos', [{ id: retazoId, materialId: 'acero-sae1010', espesor: 3, w: 1000, h: 800, cantidad: 4 }]);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const p = (await pedir('POST', '/presupuestos', presupuestoDePrueba({ retazoId }))).body;
+    const a = await pedir('POST', '/ordenes/aprobar', { presupuestoId: p.id });
+    assert.equal(a.status, 201, JSON.stringify(a.body));
+    // Se reserva una unidad de retazo por pieza del ítem (4 placas).
+    assert.equal(a.body.reservadas, 4);
+    ordenRetazo = a.body.orden;
+    const ret = (await pedir('GET', '/retazos')).body.find((x) => x.id === retazoId);
+    assert.equal(ret.reservas[0].ordenId, ordenRetazo.id);
+  });
+
+  await test('Stock no puede borrar ni achicar un retazo reservado', async () => {
+    assert.equal((await pedir('PUT', '/retazos', [])).status, 409);
+    const ret = (await pedir('GET', '/retazos')).body.find((x) => x.id === retazoId);
+    assert.equal((await pedir('PUT', '/retazos', [{ ...ret, w: 500 }])).status, 409);
+  });
+
+  await test('un segundo presupuesto sobre el mismo retazo no se aprueba (409, sin OT)', async () => {
+    const p = (await pedir('POST', '/presupuestos', presupuestoDePrueba({ retazoId }))).body;
+    const a = await pedir('POST', '/ordenes/aprobar', { presupuestoId: p.id });
+    assert.equal(a.status, 409);
+    assert.equal((await pedir('GET', '/ordenes')).body.filter((o) => o.presupuestoId === p.id).length, 0);
+    assert.notEqual((await pedir('GET', `/presupuestos/${p.id}`)).body.estado, 'aprobado');
+  });
+
+  await test('cancelar la OT libera el retazo y no vuelve a producción', async () => {
+    const r = await pedir('PUT', `/ordenes/${ordenRetazo.id}`, { estado: 'cancelado' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const ret = (await pedir('GET', '/retazos')).body.find((x) => x.id === retazoId);
+    assert.equal(ret.reservas.length, 0);
+    assert.equal((await pedir('PUT', `/ordenes/${ordenRetazo.id}`, { estado: 'corte' })).status, 409);
+  });
+
+  await test('pasar a corte consume el retazo reservado', async () => {
+    const p = (await pedir('POST', '/presupuestos', presupuestoDePrueba({ retazoId }))).body;
+    const a = (await pedir('POST', '/ordenes/aprobar', { presupuestoId: p.id })).body;
+    const r = await pedir('PUT', `/ordenes/${a.orden.id}`, { estado: 'corte' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const ret = (await pedir('GET', '/retazos')).body.find((x) => x.id === retazoId);
+    // Las 4 unidades reservadas se descuentan del stock físico, no sólo de la reserva.
+    assert.ok(!ret || ret.cantidad === 0, `quedaron ${ret?.cantidad} unidades en stock`);
+  });
+
+  /* ================================================================== */
+  grupo('Archivos generados');
+
+  await test('un nombre con ../ no sale de la carpeta de salidas', async () => {
+    const r = await pedir('POST', '/archivos', { nombre: '../../fuera.txt', carpeta: '../..', texto: 'x' });
+    assert.equal(r.status, 200);
+    assert.ok(!fs.existsSync(path.join(dirTmp, 'fuera.txt')));
+    assert.ok(!fs.existsSync(path.join(dirTmp, '..', 'fuera.txt')));
+    assert.ok(r.body.ruta.includes('salidas'), r.body.ruta);
+  });
+
+  await test('el archivo guardado aparece en la lista', async () => {
+    await pedir('POST', '/archivos', { nombre: 'P-0001.dxf', carpeta: 'P-0001', texto: '0\nEOF\n' });
+    const lista = (await pedir('GET', '/archivos')).body;
+    assert.ok(lista.some((x) => x.nombre === 'P-0001/P-0001.dxf'));
+  });
+
+  /* ================================================================== */
+  grupo('Telemetría');
+
+  await test('acepta una muestra del puente local y la devuelve en el resumen', async () => {
+    const r = await pedir('POST', '/telemetria', { estado: 'produciendo', potenciaPct: 80, programa: 'P-0001' });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const t = (await pedir('GET', '/telemetria?horas=1')).body;
+    assert.equal(t.contrato, 'kort.telemetria.v2');
+    assert.ok(t.muestras.length >= 1);
+  });
+
+  await test('con token configurado, una muestra sin token se rechaza', async () => {
+    process.env.KORT_MACHINE_TOKEN = 'secreto-de-prueba';
+    try {
+      assert.equal((await pedir('POST', '/telemetria', { estado: 'alarma' })).status, 403);
+      const r = await pedir('POST', '/telemetria', { estado: 'inactiva' }, { 'X-KORT-Machine-Token': 'secreto-de-prueba' });
+      assert.equal(r.status, 201);
+    } finally {
+      delete process.env.KORT_MACHINE_TOKEN;
+    }
+  });
+
+  await test('un estado desconocido es 400, no una muestra inventada', async () => {
+    assert.equal((await pedir('POST', '/telemetria', { estado: 'volando' })).status, 400);
+  });
+
+  /* ================================================================== */
+  grupo('Respaldo, búsqueda y consultas');
+
+  await test('el respaldo exporta e importa sin perder presupuestos', async () => {
+    const resp = (await pedir('GET', '/respaldo')).body;
+    const cuantos = (await pedir('GET', '/presupuestos')).body.length;
+    assert.equal((await pedir('POST', '/respaldo', resp)).status, 200);
+    assert.equal((await pedir('GET', '/presupuestos')).body.length, cuantos);
+  });
+
+  await test('los parámetros numéricos raros no rompen las consultas', async () => {
+    for (const ruta of ['/bitacora?limite=abc', '/precios?limite=-5', '/precios/variacion?dias=1e9', '/buscar?q=placa&limite=0']) {
+      assert.equal((await pedir('GET', ruta)).status, 200, ruta);
+    }
+  });
+
+  await test('estadísticas, estructura y agenda responden', async () => {
+    for (const ruta of ['/estadisticas', '/estructura', '/agenda']) {
+      assert.equal((await pedir('GET', ruta)).status, 200, ruta);
+    }
+  });
+} finally {
+  await new Promise((ok) => servidor.close(ok));
+  fs.rmSync(dirTmp, { recursive: true, force: true });
+}
+
+/* ================================================================== */
+
+console.log(`\n${'─'.repeat(54)}`);
+if (fallos === 0) {
+  console.log(`\x1b[32m\x1b[1m  ${ok} verificaciones de API superadas.\x1b[0m\n`);
+  process.exit(0);
+} else {
+  console.log(`\x1b[31m\x1b[1m  ${fallos} fallo(s) de ${ok + fallos} verificaciones de API\x1b[0m\n`);
+  for (const { nombre, e } of errores) {
+    console.log(`\x1b[31m▸ ${nombre}\x1b[0m`);
+    console.log(`  ${e.stack?.split('\n').slice(0, 4).join('\n  ')}\n`);
+  }
+  process.exit(1);
+}
