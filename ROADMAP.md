@@ -346,7 +346,7 @@ anidar con más multi-arranques, criterios de compactación y giro fino de 7,5°
 La variante conservadora siempre compite: máxima no puede usar más chapas ni
 dejar peor última chapa que equilibrada. El plan ganador se congela con la OT.
 
-Siguiente salto medible: estabilidad térmica y recorrido NC (la línea común ya está, ver 1.2).
+Siguiente salto medible: estabilidad térmica y recorrido NC (la línea común ya está, ver 1.2; el orden térmico, ver 1.18).
 No se mezclan con el encastre porque ahorrar milímetros de corte puede empeorar
 la descarga o levantar una pieza; se implementarán como capa validada aparte.
 
@@ -484,6 +484,27 @@ ahorra chapa (medido en el test: 2 + 2 chapas → 3).
 
 Pendiente: la reposición sigue pidiendo la chapa de cada OT por separado
 (conservador: compra de más, nunca de menos).
+
+### ✅ 1.18 Orden de corte por calor y piezas sueltas
+
+`src/core/orden-corte.js`. El DXF de cada chapa anidada (cotizador y
+tandas) sale en orden térmico en vez de por filas:
+
+- Siempre los agujeros antes que el contorno de su pieza, y una pieza anidada
+  adentro de un agujero antes que ese agujero.
+- Un mapa de calor de la chapa (cada corte suma calor por su largo, que se
+  disipa a medida que se sigue cortando) hace que el próximo corte vaya a una
+  zona fría.
+- Se penaliza fuerte un rápido que pasa sobre una pieza ya suelta: es donde
+  una pieza levantada engancha el cabezal.
+- **Medido** (60 placas de 150 × 100 con 5 agujeros, chapa 1500 × 1000):
+  calor medio 45,7 → 21,0 (índice relativo, no °C), pasadas sobre piezas
+  sueltas 53 → 6, recorrido en vacío 66,9 → 31,1 m.
+
+El precio no cambia: el cotizador ya tiene su modelo de rápidos. Al exportar,
+el aviso dice qué ganó la primera chapa. Pendiente: dibujar la secuencia en
+el visor y elegir el punto de entrada de cada contorno (va con las entradas
+en arco, 1.4).
 
 ### ✅ 1.2 Corte en línea común
 
