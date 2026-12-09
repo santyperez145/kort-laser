@@ -31,7 +31,7 @@ const COLOR = { rapido: '#3b82f6', entrada: '#f59e0b', corte: '#e4572e', perfora
 
 const d = (pts, X, Y) => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${X(x).toFixed(1)} ${Y(y).toFixed(1)}`).join('');
 
-export function SimuladorCorte({ chapa, shapesById, material, espesor, gas, maquina, microUniones = [], alto = 440 }) {
+export function SimuladorCorte({ chapa, shapesById, material, espesor, gas, maquina, microUniones = [], alto = 440, alSujetar = null }) {
   const sim = useMemo(() => {
     if (!chapa || !material) return null;
     try {
@@ -157,6 +157,12 @@ export function SimuladorCorte({ chapa, shapesById, material, espesor, gas, maqu
           {sim.avisos.map((a, i) => (
             <li key={i} className={a.nivel === 'error' ? 'text-peligro-500' : a.nivel === 'aviso' ? 'text-amber-600 dark:text-amber-400' : 'text-tenue'}>{a.msg}</li>
           ))}
+          {alSujetar && sim.riesgos.length ? (
+            <li className="mt-1">
+              <Boton tam="sm" data-prueba="simular-sujetar" onClick={alSujetar}>Poner micro-uniones en este ítem</Boton>
+              <span className="ml-2 text-tenue">Suma el repaso manual al precio: es una decisión del ítem.</span>
+            </li>
+          ) : null}
         </ul>
       ) : null}
     </div>

@@ -1251,6 +1251,8 @@ test('respeta la chapa que trae el cliente', () => {
 
 grupo('Micro-uniones');
 
+const KF_MU = await import('../src/core/kerf.js');
+
 test('una pieza chica en automático recibe micro-uniones', () => {
   const sh = makeShape(rect(0, 0, 35, 25));
   const plan = planificarMicroUniones(sh, { espesor: 1.2, material: acero, cantidad: 10 });
@@ -1292,6 +1294,38 @@ test('cotizar con micro-uniones suma el repaso manual y lo deja explicado', () =
   assert.ok(con.costos.microUniones > 0);
   assert.ok(con.costos.total > sin.costos.total);
   assert.equal(con.tiempos.microUniones, con.microUniones.segundosDesbarbado);
+});
+
+test('un disco o una arandela reciben puentes en el arco, enfrentados', () => {
+  const disco = makeShape(circle(40, 40, 40), [circle(40, 40, 10)]);
+  const plan = planificarMicroUniones(disco, { espesor: 2, material: acero });
+  assert.equal(plan.activa, true, 'antes salía "no hay rectas suficientes"');
+  assert.equal(plan.cantidadUniones, 2);
+  const [a, b] = plan.uniones;
+  assert.ok(Math.abs(Math.abs(b.offset - a.offset) - a.largo / 2) < 1e-9, 'a media vuelta uno del otro');
+  const prod = aplicarMicroUniones(disco, plan);
+  assert.equal(prod.outer.segs.length, 2, 'el círculo queda en dos arcos');
+  assert.ok(Math.abs(shapeCutLength(disco) - shapeCutLength(prod) - 2 * plan.ancho) < 1e-9);
+  assert.ok(prod.outer.segs.every((sg) => sg.t === 'A' && sg.r === 40), 'siguen siendo arcos del mismo radio');
+});
+
+test('el segundo puente va lejos del primero, no en el lado de al lado', () => {
+  const sh = makeShape(rect(0, 0, 60, 40, 5));
+  const plan = planificarMicroUniones(sh, { espesor: 2, material: acero, modo: 'si' });
+  const pts = plan.uniones.map((u) => {
+    const sg = sh.outer.segs[u.segIndex];
+    return [(sg.x1 + sg.x2) / 2, (sg.y1 + sg.y2) / 2];
+  });
+  assert.ok(Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]) >= 40 - 1e-9, JSON.stringify(pts));
+});
+
+test('compensar la sangría conserva los puentes de un disco', () => {
+  const disco = makeShape(circle(40, 40, 40));
+  const plan = planificarMicroUniones(disco, { espesor: 2, material: acero, modo: 'si' });
+  const r = KF_MU.formaParaDXF(disco, { kerf: 0.2, microUniones: plan });
+  assert.equal(r.errores.length, 0);
+  assert.equal(r.shape.outer.segs.length, 2);
+  assert.ok(r.shape.outer.segs.every((sg) => Math.abs(sg.r - 40.1) < 1e-12));
 });
 
 test('el ancho de la micro-unión crece con el espesor pero queda acotado', () => {

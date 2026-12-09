@@ -532,6 +532,9 @@ export function Lienzo() {
                   gas={r?.gasTipo || undefined}
                   maquina={laser}
                   alto={ALTO}
+                  alSujetar={!r?.nesting?.compartido && item?.microUniones !== 'si' && !r?.microUniones?.activa
+                    ? () => { actualizarItem(sel, { microUniones: 'si' }); toast.success('Micro-uniones forzadas en este ítem: el precio ya incluye el repaso.'); }
+                    : null}
                 />
               ) : null}
             </ContenidoPestania>
