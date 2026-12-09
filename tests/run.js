@@ -6637,6 +6637,75 @@ test('la capa ENTRADAS sale sólo si se pide', () => {
 });
 
 /* ================================================================== */
+grupo('Simulación de corte: rápidos, perforaciones y riesgos');
+
+const SIM = await import('../src/core/simulacion-corte.js');
+
+test('la simulación de una chapa usa el mismo modelo que cobra el cotizador', () => {
+  const r = nest([{ id: 'p', nombre: 'p', w: 150, h: 100, cantidad: 40, shape: PLACA_OC }], { w: 1500, h: 1000 }, OPTS_B);
+  const ch = r.chapas[0];
+  const s = SIM.simularChapa(ch, { p: PLACA_OC }, { material: acero, espesor: 2 });
+  assert.equal(s.error, undefined);
+  const uni = tiempoCortePieza(PLACA_OC, acero, 2);
+  const n = ch.piezas.length;
+  // Corte y perforación son el mismo cálculo por pieza, sumado
+  assert.ok(Math.abs(s.totales.corte - uni.tCorte * n) < 1e-6 * n, `${s.totales.corte} vs ${uni.tCorte * n}`);
+  assert.ok(Math.abs(s.totales.perforacion - uni.tPierce * n) < 1e-6 * n);
+  assert.equal(s.totales.perforaciones, uni.piercings * n);
+  // Los eventos son contiguos y suman el total
+  let t = 0;
+  for (const e of s.eventos) { assert.ok(Math.abs(e.t0 - t) < 1e-9); t = e.t1; }
+  assert.ok(Math.abs(t - s.totales.total) < 1e-9);
+  assert.ok(Math.abs(s.totales.haz + s.totales.rapido - s.totales.total) < 1e-6);
+  // Un corte por contorno, ninguno repetido
+  const cortes = s.eventos.filter((e) => e.tipo === 'corte');
+  assert.equal(cortes.length, uni.piercings * n);
+  assert.equal(new Set(cortes.map((e) => e.opId)).size, cortes.length);
+});
+
+test('un rápido corto nunca llega a la velocidad máxima', () => {
+  const v = 80000 / 60, a = 1.2 * 9806.65;
+  assert.ok(SIM.tiempoRapido(10, v, a) > 10 / v * 3, 'arrancar y frenar pesa más que la distancia');
+  assert.ok(Math.abs(SIM.tiempoRapido(3000, v, a) - (3000 / v + v / a)) < 1e-9);
+  assert.equal(SIM.tiempoRapido(0, v, a), 0);
+});
+
+test('sin velocidad de tabla la simulación no inventa una', () => {
+  const r = nest([{ id: 'p', nombre: 'p', w: 150, h: 100, cantidad: 2, shape: PLACA_OC }], { w: 1000, h: 600 }, OPTS_B);
+  const s = SIM.simularChapa(r.chapas[0], { p: PLACA_OC }, { material: inox, espesor: 40 });
+  assert.ok(s.error, 'inox de 40 mm en 3 kW');
+});
+
+test('piezas chicas: riesgo de vuelco, y choque si un rápido les pasa por encima', () => {
+  const chica = makeShape(rect(0, 0, 40, 30), [circle(20, 15, 4)]);
+  const r = nest([{ id: 'c', nombre: 'c', w: 40, h: 30, cantidad: 50, shape: chica }], { w: 500, h: 500 }, OPTS_B);
+  const s = SIM.simularChapa(r.chapas[0], { c: chica }, { material: acero, espesor: 2 });
+  assert.ok(s.riesgos.some((x) => x.tipo === 'caida'));
+  const choques = s.riesgos.filter((x) => x.tipo === 'choque');
+  // Cada choque corresponde a un rápido marcado
+  assert.equal(s.eventos.some((e) => e.tipo === 'rapido' && e.choque), choques.length > 0);
+  // Con micro-uniones quedan sujetas: no hay vuelco ni choque
+  const conTabs = SIM.simularChapa(r.chapas[0], { c: chica }, { material: acero, espesor: 2, microUniones: ['c'] });
+  assert.equal(conTabs.riesgos.length, 0);
+  // Una placa que apoya en dos listones no tiene riesgo
+  assert.equal(SIM.riesgoApoyo({ minX: 0, minY: 0, maxX: 300, maxY: 150 }, 100), null);
+  assert.equal(SIM.riesgoApoyo({ minX: 0, minY: 0, maxX: 300, maxY: 60 }, 100), 'vuelco');
+  assert.equal(SIM.riesgoApoyo({ minX: 0, minY: 0, maxX: 80, maxY: 60 }, 100), 'caida');
+});
+
+test('la posición del cabezal recorre la simulación de punta a punta', () => {
+  const r = nest([{ id: 'p', nombre: 'p', w: 150, h: 100, cantidad: 4, shape: PLACA_OC }], { w: 1000, h: 600 }, OPTS_B);
+  const s = SIM.simularChapa(r.chapas[0], { p: PLACA_OC }, { material: acero, espesor: 2 });
+  const fin = SIM.posicionEn(s, s.totales.total);
+  const ult = s.eventos.at(-1);
+  assert.deepEqual(fin.punto, ult.pts.at(-1));
+  const medio = SIM.posicionEn(s, s.totales.total / 2);
+  assert.ok(medio.punto.every(Number.isFinite));
+  const pts = [[0, 0], [10, 0], [10, 10]];
+  assert.deepEqual(SIM.polilineaHasta(pts, 0.25), [[0, 0], [5, 0]]);
+});
+
+/* ================================================================== */
 grupo('Tandas: varias OT en la misma chapa');
 
 const T = await import('../src/core/tandas.js');

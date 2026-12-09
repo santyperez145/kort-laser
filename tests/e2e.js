@@ -266,6 +266,23 @@ try {
     }
   });
 
+  await test('la simulación de corte reproduce la chapa y reparte el tiempo', async () => {
+    await pagina.locator('[data-prueba="pestania-simulacion"]').click();
+    const totales = pagina.locator('[data-prueba="simulador-totales"]');
+    await totales.waitFor();
+    const txt = await totales.innerText();
+    assert.match(txt, /Corte/);
+    assert.match(txt, /\d+ perforaciones/);
+    assert.match(txt, /Rápidos/);
+    // Reproducir avanza el reloj y dibuja trazos
+    await pagina.locator('[data-prueba="simular-play"]').click();
+    await pagina.waitForTimeout(700);
+    const trazos = await pagina.locator('[data-prueba="simulador-corte"] svg path').count();
+    assert.ok(trazos > 0, 'tiene que haber trazos dibujados');
+    await pagina.locator('[data-prueba="simular-play"]').click();
+    await pagina.getByRole('tab', { name: /Nesting/ }).click();
+  });
+
   await test('un STEP de chapa plana se lee en el navegador y entra con su espesor', async () => {
     const antes = await pagina.getByText(/^Ítems \(\d+\)$/).innerText().then((t) => Number(t.match(/\d+/)[0]));
     await pagina.getByRole('button', { name: /Importar modelo 3D/ }).click();

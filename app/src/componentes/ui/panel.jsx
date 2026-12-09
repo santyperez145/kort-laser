@@ -12,13 +12,15 @@ export function PanelCab({ className, children, acciones, ...props }) {
   return (
     <header
       className={cn(
-        'flex items-center justify-between gap-3 border-b border-borde px-4 py-2.5 min-h-[46px]',
+        // flex-wrap: con muchas acciones (la pestaña de nesting tiene cinco) las
+        // pestañas quedaban tapadas por los botones en vez de bajar de línea.
+        'flex flex-wrap items-center justify-between gap-3 border-b border-borde px-4 py-2.5 min-h-[46px]',
         className
       )}
       {...props}
     >
       <div className="flex items-center gap-2.5 min-w-0">{children}</div>
-      {acciones ? <div className="flex items-center gap-2 shrink-0">{acciones}</div> : null}
+      {acciones ? <div className="flex flex-wrap items-center justify-end gap-2">{acciones}</div> : null}
     </header>
   );
 }
