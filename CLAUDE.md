@@ -495,6 +495,13 @@ por ocupar la máquina, y el aviso es de error.
   30 % más corta que la pedida. Hay un test que verifica las cuatro esquinas
   contra el radio útil.
 
+- **Un nesting editado a mano se revalida ENTERO cada vez que se cotiza.**
+  `item.nestingManual` (ítem solo) o `presupuesto.nestingManual[grupo]`
+  (chapa compartida) guardan `{clave, layout}`. Si la clave no coincide, falta
+  una pieza, el automático usa menos chapas o una pieza choca, se vuelve al
+  automático y se avisa: nunca se "acomoda" de oficio. El visor no decide
+  nada: devuelve la pieza a su lugar y se redibuja con lo que diga el núcleo.
+
 - **La separación del nesting por forma real va en los CUATRO sentidos.**
   `perfilar()` dilataba sólo las columnas: las piezas quedaban a 5 mm de
   costado y apoyadas una sobre otra con luz cero (filas de placas de 200 mm

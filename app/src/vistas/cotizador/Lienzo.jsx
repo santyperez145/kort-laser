@@ -7,12 +7,14 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import { Ruler, Box, Grid3x3, Download, Route, Frame, Grid2x2, Gift, Loader2, Combine, Puzzle } from 'lucide-react';
+import { Ruler, Box, Grid3x3, Download, Route, Frame, Grid2x2, Gift, Loader2, Combine, Puzzle, Move, RotateCcw, ChevronLeft, ChevronRight } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { usarCotizador } from './contexto';
 import { descargarDXFItem, descargarDXFNesting } from './acciones';
 import { rellenoSinCosto, nest } from '@core/nesting.js';
 import { evaluarLineaComun, explicarLineaComun } from '@core/linea-comun.js';
+import { intentar, moverPieza, girarPieza, alternarBloqueo, claveManual } from '@core/nesting-manual.js';
 import { Visor2D } from '@/componentes/visores/Visor2D';
 import { Visor3D } from '@/componentes/visores/Visor3D';
 import { VisorNesting } from '@/componentes/visores/VisorNesting';
@@ -33,7 +35,7 @@ import { SegmentarGrande } from './SegmentarGrande';
 const ALTO = 400;
 
 export function Lienzo() {
-  const { doc, item, resuelto, resueltos, coti, r } = usarCotizador();
+  const { doc, item, resuelto, resueltos, coti, r, sel, actualizarItem, actualizarDoc } = usarCotizador();
   const materiales = usarEstado((s) => s.materiales);
   const config = usarEstado((s) => s.config);
   const laser = usarEstado((s) => s.laser());
@@ -88,6 +90,12 @@ export function Lienzo() {
     }
     if (r?.nesting?.error) {
       out.push({ nivel: 'error', msg: r.nesting.error + '. Reducí la medida o cambiá la chapa.' });
+    }
+    if (r?.nesting?.manualDescartado) {
+      out.push({
+        nivel: 'aviso',
+        msg: `El anidado editado a mano no se usa: ${r.nesting.manualDescartado}. Se corta y se cobra el automático.`,
+      });
     }
     if (fueraMesa) {
       out.push({ nivel: 'error', msg: 'La pieza excede el área de trabajo de la máquina. Podés segmentarla con juntas de autoalineación.' });
@@ -187,6 +195,68 @@ export function Lienzo() {
    * una decision de produccion, y cotizar el ahorro sin que el taller lo haga
    * seria cotizar por debajo del costo.
    */
+  /* ---------------- Edición manual del nesting ----------------
+     El núcleo decide si un movimiento vale; acá sólo se guarda el layout
+     que devolvió. Sólo para ítems que se anidan solos: el layout de un grupo
+     es de todos los ítems y moverlo desde uno sería pisar a los demás. */
+  const [editando, setEditando] = useState(false);
+  const [chapaVista, setChapaVista] = useState(0);
+  const totalChapasVista = r?.nesting?.layout?.length || 0;
+  useEffect(() => {
+    if (chapaVista >= totalChapasVista) setChapaVista(0);
+  }, [chapaVista, totalChapasVista]);
+  const puedeEditar = Boolean(r?.nesting?.layout?.length && !r.nesting.lineaComun && resuelto?.shape &&
+    (!r.nesting.compartido || r.nesting.miembros?.length));
+  // Un ítem solo guarda su layout en el ítem; una chapa compartida, en el
+  // presupuesto, porque es de todos los ítems que la comparten.
+  const hayManual = r?.nesting?.compartido
+    ? Boolean(doc.nestingManual?.[r.nesting.grupo])
+    : Boolean(item?.nestingManual);
+  const volverAlAutomatico = () => {
+    if (r?.nesting?.compartido) {
+      const { [r.nesting.grupo]: _fuera, ...resto } = doc.nestingManual || {};
+      actualizarDoc({ nestingManual: resto });
+    } else {
+      actualizarItem(sel, { nestingManual: null });
+    }
+    setEditando(false);
+  };
+  useEffect(() => {
+    if (!puedeEditar) setEditando(false);
+  }, [puedeEditar]);
+
+  const editarChapa = (accion, i) => {
+    const prod = config.produccion;
+    const opts = { separacion: prod.separacionPiezas, margen: prod.margenChapa };
+    const n = r.nesting;
+    const conForma = resueltos.filter((x) => x.shape);
+    const miembros = n.compartido
+      ? n.miembros.map((m) => ({ id: m.id, shape: conForma[m.indice]?.shape, cantidad: m.cantidad }))
+      : [{ id: 'p', shape: resuelto.shape, cantidad: r.cantidad }];
+    const formas = Object.fromEntries(miembros.map((m) => [m.id, m.shape]));
+    const layout = n.layout;
+    const chapa = layout[chapaVista];
+    let nueva;
+    if (accion.tipo === 'bloquear') {
+      nueva = alternarBloqueo(chapa, i);
+    } else {
+      const res = intentar(chapa, i, accion.tipo === 'girar'
+        ? (c) => girarPieza(c, i, formas)
+        : (c) => moverPieza(c, i, accion.dx, accion.dy), formas, opts);
+      if (!res.ok) {
+        toast.error(`No se puede: ${res.problemas[0].tipo === 'bloqueada' ? 'la pieza está bloqueada (clic derecho la libera)' : 'la pieza ' + res.problemas[0].msg}.`);
+        return;
+      }
+      nueva = res.chapa;
+    }
+    const guardado = {
+      clave: claveManual({ miembros, chapa: n.chapa, ...opts }),
+      layout: layout.map((c, k) => (k === chapaVista ? nueva : c)),
+    };
+    if (n.compartido) actualizarDoc({ nestingManual: { ...(doc.nestingManual || {}), [n.grupo]: guardado } });
+    else actualizarItem(sel, { nestingManual: guardado });
+  };
+
   const calcularLineaComun = () => {
     if (!r?.nesting || r.nesting.error) return;
     setCalculandoLC(true);
@@ -242,6 +312,18 @@ export function Lienzo() {
             acciones={
               <>
                 {fueraMesa?<Boton tam="sm" tono="corte" onClick={()=>setSegmentando(true)}><Puzzle/> Segmentar</Boton>:null}
+                {pestania === 'nest' && puedeEditar ? (
+                  <Boton tam="sm" tono={editando ? 'corte' : 'neutro'} data-prueba="editar-nesting" onClick={() => setEditando((v) => !v)}>
+                    <Move />
+                    {editando ? 'Listo' : 'Editar a mano'}
+                  </Boton>
+                ) : null}
+                {pestania === 'nest' && hayManual ? (
+                  <Boton tam="sm" data-prueba="nesting-automatico" onClick={volverAlAutomatico}>
+                    <RotateCcw />
+                    Volver al automático
+                  </Boton>
+                ) : null}
                 {pestania === 'nest' && r?.nesting && !r.nesting.error ? (
                   <Boton tam="sm" onClick={calcularRelleno} disabled={calculandoRelleno}>
                     {calculandoRelleno ? <Loader2 className="animate-spin" /> : <Gift />}
@@ -317,8 +399,25 @@ export function Lienzo() {
               <VisorNesting
                 nesting={r?.nesting}
                 alto={ALTO}
+                indiceChapa={chapaVista < totalChapasVista ? chapaVista : 0}
                 idResaltado={r?.nesting?.compartido ? r.nesting.idEnLayout : null}
+                editable={editando}
+                alMover={(i, dx, dy) => editarChapa({ tipo: 'mover', dx, dy }, i)}
+                alGirar={(i) => editarChapa({ tipo: 'girar' }, i)}
+                alBloquear={(i) => editarChapa({ tipo: 'bloquear' }, i)}
               />
+              {totalChapasVista > 1 ? (
+                <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-lg bg-panel/90 px-1 py-0.5 text-[11.5px] backdrop-blur">
+                  <Boton tam="sm" tono="fantasma" aria-label="Chapa anterior" onClick={() => setChapaVista((k) => (k - 1 + totalChapasVista) % totalChapasVista)}><ChevronLeft /></Boton>
+                  <span className="tabular">Chapa {chapaVista + 1} de {totalChapasVista}</span>
+                  <Boton tam="sm" tono="fantasma" aria-label="Chapa siguiente" onClick={() => setChapaVista((k) => (k + 1) % totalChapasVista)}><ChevronRight /></Boton>
+                </div>
+              ) : null}
+              {editando ? (
+                <div className="pointer-events-none absolute left-2.5 top-2.5 rounded-lg bg-black/65 px-2.5 py-1 text-[11px] text-white">
+                  Arrastrá para mover · doble clic gira 90° · clic derecho bloquea
+                </div>
+              ) : null}
               {r?.nesting?.chapas != null ? (
                 <div className="pointer-events-none absolute bottom-2.5 left-2.5 rounded-lg bg-black/65 px-2.5 py-1 font-mono text-[11px] text-white tabular">
                   {r.nesting.piezasPorChapa} piezas por chapa ·{' '}
@@ -327,6 +426,7 @@ export function Lienzo() {
                     : `${num(r.nesting.chapas, 0)} chapa(s)`} ·
                   aprovechamiento {pct(r.nesting.aprovechamiento * 100, 1)} · anidado por{' '}
                   {r.nesting.metodo || 'rectángulo'}
+                  {r.nesting.editado ? ' · editado a mano' : ''}
                 </div>
               ) : null}
               {r?.nesting?.compartido ? (
