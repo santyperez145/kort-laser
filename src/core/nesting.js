@@ -22,6 +22,7 @@
 
 import { flattenPath, pathBBox, shapeBBox, shapeArea, esMultiParte, firmaShape } from './geometry.js';
 import { aprovecharHuecos } from './huecos.js';
+import { anidarPorMapa, verificarExacto } from './nesting-mapa.js';
 
 /** El rectángulo envolvente como polígono, para anidar del lado seguro. */
 const rectanguloDe = (b) => [
@@ -1236,16 +1237,42 @@ export function optimizarNesting(items, chapa, opts = {}, busqueda = {}) {
     }
     if (!mejor || mejorQue(p, mejor.p)) mejor = { s: cand, r, p };
   }
-  if (!mejor) return sinCambio;
+  /* Además, el motor por mapa de ocupación (`nesting-mapa.js`): mete piezas
+     por el costado en la boca de una C, donde el perfil de alturas no llega.
+     Es otra candidata, nunca un reemplazo, y sólo cuenta si la geometría
+     exacta confirma que nada se toca. */
+  const candidatas = [];
+  if (mejor) candidatas.push({ r: mejor.r, parametros: mejor.s });
+  // Con lotes muy grandes el barrido de la grilla pasa los diez segundos: ahí
+  // la búsqueda se queda con el motor de perfil, que escala mejor.
+  const totalPiezas = conArea.reduce((a, i) => a + (i.cantidad || 1), 0);
+  if (busqueda.mapa !== false && intentos >= 4 && totalPiezas <= 600) {
+    const resMapa = Math.max(3, Math.round(chapa.w / 800));
+    for (const orden of ['area', 'lado']) {
+      try {
+        const r = anidarPorMapa(conArea, chapa, { ...opts, orden, resolucion: resMapa });
+        if (r && verificarExacto(r, chapa, { margen: opts.margen ?? 10, separacion: opts.separacion ?? 5 })) {
+          candidatas.push({ r, parametros: { motor: 'mapa', orden, resolucion: resMapa } });
+        }
+      } catch {
+        // Un fallo del mapa no puede tirar abajo la búsqueda
+      }
+    }
+  }
+  if (!candidatas.length) return sinCambio;
 
-  const final = cerrarAnidado(mejor.r, conArea, chapa, opts, {
-    calidad: base.calidad, intentos: base.intentos + intentos,
-  });
-  // Se compara ya cerrado (con los huecos aprovechados) contra `nest()`
-  const pf = puntajeCrudo({ chapas: final.chapas, noEntran: final.noEntran });
+  let elegida = null;
+  for (const c of candidatas) {
+    const cerrado = cerrarAnidado(c.r, conArea, chapa, opts, {
+      calidad: base.calidad, intentos: base.intentos + intentos,
+    });
+    // Se compara ya cerrado (con los huecos aprovechados)
+    const p = puntajeCrudo({ chapas: cerrado.chapas, noEntran: cerrado.noEntran });
+    if (!elegida || mejorQue(p, elegida.p)) elegida = { cerrado, p, parametros: c.parametros };
+  }
   const pb = puntajeCrudo({ chapas: base.chapas, noEntran: base.noEntran });
-  if (!mejorQue(pf, pb)) return { ...sinCambio, busqueda: { intentos, mejoro: false } };
-  return { ...final, busqueda: { intentos, mejoro: true, parametros: mejor.s } };
+  if (!mejorQue(elegida.p, pb)) return { ...sinCambio, busqueda: { intentos, mejoro: false } };
+  return { ...elegida.cerrado, busqueda: { intentos, mejoro: true, parametros: elegida.parametros } };
 }
 
 /**

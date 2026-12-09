@@ -393,7 +393,7 @@ layouts distintos según la PC).
   escuadra 94 → 97. En lotes de una chapa la ganancia suele ser retazo: 12
   trapecios en 1500×1000 bajan la última de 556 a 475 mm.
 
-Sigue: colocación por NFP para piezas cóncavas (paso 4).
+El paso 4 (piezas cóncavas) está en 1.15.
 
 ### ✅ 1.14 Retazos irregulares (segunda generación, paso 3)
 
@@ -417,6 +417,30 @@ o con su `contorno` completo.
   de una L es el mayor rectángulo intacto ADENTRO del material.
 - Un retazo irregular no se edita a mano ni pasa por "Buscar mejor": el
   validador manual mide contra un rectángulo.
+
+### ✅ 1.15 Anidado por mapa de ocupación (segunda generación, paso 4)
+
+El motor de forma real apoya cada pieza desde arriba sobre un perfil de
+alturas: no puede meter una pieza por el costado en la boca de una C ni
+debajo de un ala. `src/core/nesting-mapa.js` es la versión rasterizada del
+no-fit polygon: la chapa es una grilla de celdas libres/ocupadas, cada pieza
+girada una máscara, y se busca la posición más baja y más a la izquierda donde
+la máscara no pisa nada.
+
+- **Medido** (2440×1220, 5 mm): 45 piezas en C + 200 chapitas de 70×60 pasan
+  de 2 chapas a 1. Piezas en C solas: 57 → 64 por chapa. En L o T rinde menos
+  que el perfil, por eso no reemplaza a nada.
+- **Es una candidata más de "Buscar mejor"** y entra sólo si gana el puntaje
+  completo. Hasta 600 piezas: con más, el barrido de la grilla pasa los diez
+  segundos.
+- **No promete encajes que no existen.** La máscara está dilatada media
+  separación más media diagonal de celda (conservador), y además el resultado
+  se verifica con la geometría exacta (`verificarExacto`) antes de ofrecerlo.
+  Después pasa, como todo "Buscar mejor", por la revalidación del layout
+  manual.
+
+Queda para más adelante un NFP poligonal exacto (sumas de Minkowski): ganaría
+la media diagonal de celda que hoy se regala por lado.
 
 ### ✅ 1.2 Corte en línea común
 

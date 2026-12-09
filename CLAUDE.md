@@ -528,6 +528,12 @@ por ocupar la máquina, y el aviso es de error.
   Toda cuenta de área va por `areaRetazoMM2()`. Y un retazo aloja VARIAS
   piezas: se reservan `_retazoUnidades` (chapas del anidado), no `cantidad`.
 
+- **El mapa de ocupación (`nesting-mapa.js`) dilata por media diagonal de
+  celda además de media separación.** Es lo que garantiza que dos máscaras
+  que no se pisan sean dos piezas a la separación o más. Achicarlo "para que
+  entren más" rompe esa garantía; `verificarExacto()` lo atajaría, pero el
+  mapa dejaría de ganar. Sólo corre dentro de `optimizarNesting()`.
+
 - **La separación del nesting por forma real va en los CUATRO sentidos.**
   `perfilar()` dilataba sólo las columnas: las piezas quedaban a 5 mm de
   costado y apoyadas una sobre otra con luz cero (filas de placas de 200 mm
