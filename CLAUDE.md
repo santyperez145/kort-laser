@@ -612,6 +612,16 @@ por ocupar la máquina, y el aviso es de error.
   y PDF de hasta 8 MB. PDF.js debe quedar en una versión sin vulnerabilidades
   conocidas y cargarse de forma diferida: sólo un PDF escaneado lo necesita.
 
+- **Un DXF sucio cotiza mal en silencio.** Un rectángulo dibujado dos veces
+  se leía como dos partes encimadas y cobraba el corte al doble; UNA línea
+  repetida, o un hueco de 0,3 mm, dejaba la pieza entera como contorno
+  abierto. `reparar-dxf.js` saca tramos repetidos/pisados y cierra huecos con
+  puentes rectos de hasta `HUECO_MAXIMO` (2 mm). `leerDXF()` **siempre
+  diagnostica y sólo aplica con `{reparar:true}`**: lo decide quien cotiza,
+  con la lista de correcciones y su ubicación a la vista, y el ítem guarda
+  qué se corrigió. Nunca mueve un vértice ni aplana un arco; dos tramos
+  colineales que sólo se tocan no se funden (el CAM usa esos vértices).
+
 - **“Se pudo dibujar” no significa “se puede cortar”.** Toda geometría externa
   pasa por `auditarFabricabilidad()`: abiertos, discontinuidades,
   autointersecciones, agujeros fuera/superpuestos y fuera de mesa bloquean el

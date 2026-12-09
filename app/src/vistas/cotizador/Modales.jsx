@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Upload, FileUp, Search, Scissors } from 'lucide-react';
+import { Upload, FileUp, Search, Scissors, Wrench, Undo2 } from 'lucide-react';
 
 import { usarCotizador, itemNuevo } from './contexto';
 import { Dialogo, ContenidoDialogo, Aviso } from '@/componentes/ui/varios';
@@ -16,6 +16,7 @@ import { api } from '@/lib/api';
 import { categorias, getPieza, paramsPorDefecto } from '@core/library.js';
 import { catalogo, paramsDeVariante, resumenCatalogo } from '@core/variantes.js';
 import { leerDXF } from '@core/dxf-read.js';
+import { HUECO_DEFECTO, HUECO_MAXIMO } from '@core/reparar-dxf.js';
 import { shapeBBox } from '@core/geometry.js';
 import { auditarFabricabilidad } from '@core/fabricabilidad.js';
 
@@ -178,6 +179,23 @@ export function ImportarDXF({ abierto, alCerrar }) {
   // Arranca en lo que sugiere el análisis del dibujo, no siempre en "conjunto":
   // un archivo con doce copias de la misma pieza es un lote, no un cartel.
   const [separar, setSeparar] = useState(false);
+  // La reparación es una decisión de quien cotiza, como separar: el lector
+  // diagnostica y muestra qué haría; sólo se aplica con el botón.
+  const [tolHueco, setTolHueco] = useState(HUECO_DEFECTO);
+
+  const leer = (texto, opciones = {}) =>
+    leerDXF(texto, { espesor: doc.items[sel]?.espesor || 2, tolHueco, ...opciones });
+
+  const releer = (reparar, tol = tolHueco) => {
+    try {
+      const r = leer(textoOriginal, { reparar, tolHueco: tol });
+      setLectura(r);
+      setSeparar(r.agrupamiento?.sugerencia === 'sueltas');
+      if (reparar) toast.success(`Dibujo reparado: ${r.reparacion.reparaciones.length} corrección(es)`);
+    } catch (e) {
+      setLectura({ error: e.message, avisos: [], piezas: [] });
+    }
+  };
 
   const procesar = (file) => {
     if (!/\.dxf$/i.test(file.name)) return setLectura({ error:'El archivo debe ser DXF.', avisos:[], piezas:[] });
@@ -186,7 +204,7 @@ export function ImportarDXF({ abierto, alCerrar }) {
     lector.onload = () => {
       try {
         const texto=String(lector.result);
-        const r = leerDXF(texto, { espesor: doc.items[sel]?.espesor || 2 });
+        const r = leer(texto);
         setLectura(r);
         setNombreArchivo(file.name);
         setTextoOriginal(texto);
@@ -215,7 +233,21 @@ export function ImportarDXF({ abierto, alCerrar }) {
       shape,
       archivo: nombreArchivo,
       ...(doc.items[sel] ? { materialId:doc.items[sel].materialId, espesor:doc.items[sel].espesor } : {}),
-      meta: { modelo3D: { tipo: 'plano' }, planoImportado:{ tipo:'dxf',archivo:nombreArchivo,rutaOriginal,fecha:new Date().toISOString() } },
+      meta: {
+        modelo3D: { tipo: 'plano' },
+        planoImportado: {
+          tipo: 'dxf', archivo: nombreArchivo, rutaOriginal, fecha: new Date().toISOString(),
+          // Para auditoría: el original se guarda intacto y acá queda qué se
+          // le cambió al leerlo, con la ubicación de cada corrección.
+          ...(lectura?.reparacion?.aplicada ? {
+            reparacion: {
+              tolHueco: lectura.reparacion.tolHueco,
+              resumen: lectura.reparacion.resumen,
+              reparaciones: lectura.reparacion.reparaciones.map(({ tipo, cantidad, largo, en }) => ({ tipo, cantidad, largo, en })),
+            },
+          } : {}),
+        },
+      },
     });
     delete it.piezaId;
     delete it.params;
@@ -240,6 +272,7 @@ export function ImportarDXF({ abierto, alCerrar }) {
     setNombreArchivo('');
     setTextoOriginal('');
     setSeparar(false);
+    setTolHueco(HUECO_DEFECTO);
     alCerrar();
   };
 
@@ -286,7 +319,18 @@ export function ImportarDXF({ abierto, alCerrar }) {
           </Aviso>
         )}
 
-        {lectura?.avisos?.map((a, i) => (
+        {lectura?.reparacion?.disponible && (
+          <PanelReparacion
+            reparacion={lectura.reparacion}
+            tolHueco={tolHueco}
+            alCambiarTol={setTolHueco}
+            alReparar={() => releer(true)}
+            alDeshacer={() => releer(false)}
+          />
+        )}
+
+        {/* El aviso de reparación ya está en el panel de arriba, con el detalle. */}
+        {lectura?.avisos?.filter((a) => !(lectura.reparacion?.disponible && /^repara/.test(a.codigo || ''))).map((a, i) => (
           <Aviso key={i} nivel={a.nivel} className="mt-3">
             {a.msg}
           </Aviso>
@@ -431,5 +475,57 @@ export function ImportarDXF({ abierto, alCerrar }) {
         ) : null}
       </ContenidoDialogo>
     </Dialogo>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Reparación del dibujo                                               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Qué tiene el DXF para reparar, o qué se reparó. Se muestra la lista con la
+ * ubicación de cada cosa: una corrección que no se ve es una corrección
+ * silenciosa, aunque la haya pedido alguien.
+ */
+function PanelReparacion({ reparacion, tolHueco, alCambiarTol, alReparar, alDeshacer }) {
+  const { aplicada, reparaciones, pendientes } = reparacion;
+  const visibles = reparaciones.slice(0, 6);
+  return (
+    <div className={cn('mt-4 rounded-xl border p-3', aplicada ? 'border-chapa-500/40 bg-chapa-500/5' : 'border-alerta-500/40 bg-alerta-500/5')} data-prueba="reparacion-dxf">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-[13px] font-semibold">
+          <Wrench className="size-4" />
+          {aplicada ? 'Dibujo reparado' : 'El dibujo se puede reparar'}
+        </span>
+        {aplicada ? (
+          <Boton tam="sm" tono="fantasma" onClick={alDeshacer}><Undo2 /> Volver al original</Boton>
+        ) : (
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] text-tenue" htmlFor="tol-hueco">Cerrar huecos hasta</label>
+            <div className="w-24">
+              <Entrada
+                id="tol-hueco" type="number" min={0} max={HUECO_MAXIMO} step={0.1} unidad="mm"
+                value={tolHueco}
+                onChange={(e) => alCambiarTol(Math.max(0, Math.min(HUECO_MAXIMO, Number(e.target.value) || 0)))}
+              />
+            </div>
+            <Boton tam="sm" tono="corte" onClick={alReparar}><Wrench /> Reparar dibujo</Boton>
+          </div>
+        )}
+      </div>
+      <ul className="mt-2 space-y-0.5 text-[11.5px] text-suave">
+        {visibles.map((r, i) => <li key={i}>• {r.msg}</li>)}
+        {reparaciones.length > visibles.length && <li>• y {reparaciones.length - visibles.length} más.</li>}
+      </ul>
+      {pendientes?.length > 0 && (
+        <p className="mt-2 text-[11.5px] text-peligro-500">
+          Quedan {pendientes.length} extremo(s) suelto(s) que no se unen solos (más lejos de {num(reparacion.tolHueco, 1)} mm).
+          Eso es diseño, no un error de dibujo: corregilo en el CAD o pedí el plano de nuevo.
+        </p>
+      )}
+      <p className="mt-2 text-[10.5px] text-tenue">
+        No se mueve ningún vértice: se sacan tramos repetidos y se agregan puentes rectos cortos. El archivo original se guarda tal cual.
+      </p>
+    </div>
   );
 }

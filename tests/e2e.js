@@ -148,6 +148,27 @@ try {
     assert.ok(despues.uni < antes.uni, `la puesta a punto se reparte: unitario ${antes.uni} → ${despues.uni}`);
   });
 
+  await test('un DXF sucio se diagnostica y se repara sólo con el botón', async () => {
+    // Rectángulo con un lado repetido al revés y un hueco de 0,3 mm: sin
+    // reparar, la pieza entera queda como contorno abierto.
+    const L = (a, b, c, d) => ['0', 'LINE', '8', '0', '10', a, '20', b, '11', c, '21', d];
+    const ents = [L(0, 0, 240, 0), L(240, 0, 240, 120), L(240, 120, 0, 120), L(0, 120, 0, 0.3), L(240, 0, 0, 0)];
+    const archivo = path.join(dirTmp, 'plano-sucio.dxf');
+    fs.writeFileSync(archivo, ['0', 'SECTION', '2', 'ENTITIES', ...ents.flat(), '0', 'ENDSEC', '0', 'EOF'].join('\r\n'));
+    await pagina.getByRole('button', { name: 'Importar DXF' }).click();
+    await pagina.locator('input[type=file][accept=".dxf"]').setInputFiles(archivo);
+    const panel = pagina.locator('[data-prueba="reparacion-dxf"]');
+    await panel.getByText('El dibujo se puede reparar').waitFor();
+    const importar = pagina.getByRole('button', { name: 'Importar el dibujo completo' });
+    assert.ok((await importar.count()) === 0 || !(await importar.isEnabled()), 'sin reparar no hay pieza que importar');
+    await panel.getByRole('button', { name: 'Reparar dibujo' }).click();
+    await panel.getByText('Dibujo reparado').waitFor();
+    await pagina.getByText('240,0 × 120,0 mm').first().waitFor();
+    assert.equal(await pagina.getByRole('button', { name: 'Importar el dibujo completo' }).isEnabled(), true);
+    await pagina.keyboard.press('Escape');
+    await pagina.locator('[data-prueba="reparacion-dxf"]').waitFor({ state: 'detached' });
+  });
+
   await test('importar un DXF agrega la pieza con su medida real', async () => {
     const dxf = generarDXF([makeShape(rect(0, 0, 320, 180), [circle(40, 40, 8), circle(280, 140, 8)])]);
     const archivo = path.join(dirTmp, 'placa-cliente.dxf');

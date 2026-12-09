@@ -43,6 +43,7 @@ import { panelDecorativo, MOTIVOS, PATRONES, ligamentoMinimo, tamanioParaGrilla 
 import { catalogo, variantes, resumenCatalogo, paramsDeVariante } from '../src/core/variantes.js';
 import { generarDXF, generarDXFNesting } from '../src/core/dxf-write.js';
 import { leerDXF } from '../src/core/dxf-read.js';
+import { repararSegmentos, HUECO_MAXIMO } from '../src/core/reparar-dxf.js';
 import { cotizarItem, cotizarPresupuesto, planificarNesting, DEFAULT_CONFIG, redondear, descuentoPorCantidad } from '../src/core/pricing.js';
 import { construir, PIEZAS, paramsPorDefecto, getPieza } from '../src/core/library.js';
 import { revisarDatos, SETUP_PROGRAMA_REF, CARGA_CHAPA_REF, APROVECHAMIENTO_REF } from '../src/core/salud.js';
@@ -544,6 +545,103 @@ test('la capa PLEGADO no se cuenta como corte', () => {
   assert.equal(r.piezas.length, 1);
   cerca(shapeCutLength(r.piezas[0]), 300, 0.1, 'el pliegue no suma longitud de corte');
   assert.ok(r.plegado.length > 0, 'debe recuperar las líneas de plegado');
+});
+
+/* ================================================================== */
+grupo('Reparación de DXF');
+
+const lineaDXF = (a, b, c, d) => ['0', 'LINE', '8', '0', '10', a, '20', b, '11', c, '21', d];
+const circuloDXF = (x, y, r) => ['0', 'CIRCLE', '8', '0', '10', x, '20', y, '40', r];
+const armarDXF = (ents) => ['0', 'SECTION', '2', 'ENTITIES', ...ents.flat(), '0', 'ENDSEC', '0', 'EOF'].join('\r\n');
+const rect100x50 = () => [lineaDXF(0, 0, 100, 0), lineaDXF(100, 0, 100, 50), lineaDXF(100, 50, 0, 50), lineaDXF(0, 50, 0, 0)];
+
+test('un contorno dibujado dos veces: lo avisa sin tocarlo y, reparado, se corta una vez', () => {
+  const dxf = armarDXF([...rect100x50(), ...rect100x50()]);
+  const sin = leerDXF(dxf);
+  // Sin reparar: el lector NO arregla solo, pero tiene que decirlo.
+  assert.ok(sin.avisos.some((a) => a.codigo === 'reparable'), 'debe avisar que hay repetidos');
+  assert.equal(sin.reparacion.aplicada, false);
+  assert.equal(sin.reparacion.resumen.duplicados, 4);
+  const con = leerDXF(dxf, { reparar: true });
+  assert.equal(con.reparacion.aplicada, true);
+  assert.equal(con.piezas.length, 1);
+  cerca(shapeCutLength(con.conjunto), 300, 1e-6, 'el corte no se cobra dos veces');
+  cerca(shapeArea(con.conjunto), 5000, 1e-6);
+});
+
+test('una sola línea repetida ya no hace perder la pieza entera', () => {
+  const dxf = armarDXF([...rect100x50(), lineaDXF(100, 0, 0, 0)]); // repetida y AL REVÉS
+  assert.equal(leerDXF(dxf).piezas.length, 0, 'sin reparar quedaba abierta');
+  const r = leerDXF(dxf, { reparar: true });
+  assert.equal(r.piezas.length, 1);
+  cerca(shapeCutLength(r.conjunto), 300, 1e-6);
+});
+
+test('tramos colineales pisados se unen; los que sólo se tocan quedan como están', () => {
+  const pisados = armarDXF([lineaDXF(0, 0, 60, 0), lineaDXF(40, 0, 100, 0), lineaDXF(100, 0, 100, 50), lineaDXF(100, 50, 0, 50), lineaDXF(0, 50, 0, 0)]);
+  const r = leerDXF(pisados, { reparar: true });
+  assert.equal(r.reparacion.resumen.solapados, 1);
+  cerca(shapeCutLength(r.conjunto), 300, 1e-6);
+  const seguidos = armarDXF([lineaDXF(0, 0, 50, 0), lineaDXF(50, 0, 100, 0), lineaDXF(100, 0, 100, 50), lineaDXF(100, 50, 0, 50), lineaDXF(0, 50, 0, 0)]);
+  const s = leerDXF(seguidos, { reparar: true });
+  assert.equal(s.reparacion.reparaciones.length, 0, 'dos tramos seguidos son un dibujo válido');
+  assert.equal(s.stats.entidades, 5, 'no se fusionan vértices que el CAM puede usar');
+});
+
+test('un duplicado casi horizontal con ruido, dibujado al revés, también se detecta', () => {
+  const r = repararSegmentos([
+    { t: 'L', x1: 0, y1: 0, x2: 100, y2: 1e-9 },
+    { t: 'L', x1: 100, y1: 0, x2: 0, y2: 1e-9 },
+  ]);
+  assert.equal(r.resumen.duplicados, 1);
+  assert.equal(r.segs.length, 1);
+});
+
+test('un círculo repetido no duplica el agujero; un arco corto y su complemento no son repetidos', () => {
+  const r = leerDXF(armarDXF([...rect100x50(), circuloDXF(50, 25, 10), circuloDXF(50, 25, 10)]), { reparar: true });
+  assert.equal(r.piezas[0].holes.length, 1);
+  cerca(shapeCutLength(r.conjunto), 300 + 2 * Math.PI * 10, 1e-6);
+  const corto = { t: 'A', cx: 0, cy: 0, r: 10, a1: 0, a2: Math.PI / 2, ccw: true };
+  const largo = { t: 'A', cx: 0, cy: 0, r: 10, a1: Math.PI / 2, a2: 0, ccw: true };
+  assert.equal(repararSegmentos([corto, largo]).resumen.duplicados, 0);
+  const alReves = { t: 'A', cx: 0, cy: 0, r: 10, a1: Math.PI / 2, a2: 0, ccw: false };
+  assert.equal(repararSegmentos([corto, alReves]).resumen.duplicados, 1, 'el mismo arco recorrido al revés es el mismo corte');
+});
+
+test('cierra un hueco chico con un puente recto, sin mover ningún vértice', () => {
+  const dxf = armarDXF([lineaDXF(0, 0, 100, 0), lineaDXF(100, 0, 100, 50), lineaDXF(100, 50, 0, 50), lineaDXF(0, 50, 0, 0.3)]);
+  const r = leerDXF(dxf, { reparar: true });
+  assert.equal(r.piezas.length, 1);
+  assert.equal(r.reparacion.resumen.huecos, 1);
+  cerca(r.reparacion.resumen.largoAgregado, 0.3, 1e-9);
+  const b = shapeBBox(r.conjunto);
+  cerca(b.w, 100, 1e-9);
+  cerca(b.h, 50, 1e-9);
+});
+
+test('un hueco grande NO se cierra: es diseño, no error de dibujo, y queda informado', () => {
+  const dxf = armarDXF([lineaDXF(0, 0, 100, 0), lineaDXF(100, 0, 100, 50), lineaDXF(100, 50, 0, 50), lineaDXF(0, 50, 0, 5)]);
+  const r = leerDXF(dxf, { reparar: true, tolHueco: 50 });
+  assert.equal(r.reparacion.tolHueco, HUECO_MAXIMO, 'el techo no se puede pasar');
+  assert.equal(r.piezas.length, 0);
+  assert.equal(r.reparacion.pendientes.length, 2, 'los dos extremos sueltos se informan');
+  assert.ok(r.avisos.some((a) => /abierto/.test(a.msg)));
+});
+
+test('un garabato de medio milímetro no se "cierra" sobre sí mismo', () => {
+  const r = repararSegmentos([{ t: 'L', x1: 0, y1: 0, x2: 0.4, y2: 0 }], { tolHueco: 0.5 });
+  assert.equal(r.resumen.huecos, 0);
+});
+
+test('un dibujo limpio sale idéntico y sin avisos de reparación', () => {
+  const sh = makeShape(rect(0, 0, 150, 80, 12), [circle(40, 40, 8), slot(100, 40, 30, 8)]);
+  const dxf = generarDXF([sh]);
+  const a = leerDXF(dxf);
+  const b = leerDXF(dxf, { reparar: true });
+  assert.equal(a.reparacion.disponible, false);
+  assert.ok(!b.avisos.some((x) => x.codigo === 'reparado'));
+  cerca(shapeCutLength(b.conjunto), shapeCutLength(a.conjunto), 1e-9);
+  cerca(shapeArea(b.conjunto), shapeArea(a.conjunto), 1e-9);
 });
 
 /* ================================================================== */

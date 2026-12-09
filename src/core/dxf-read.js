@@ -19,6 +19,7 @@ import {
   line, arc, rad, deg, pathArea, pathBBox, pointInPath, flattenPath, TAU,
   makeShapeMulti, shapeBBox,
 } from './geometry.js';
+import { repararSegmentos, resumenReparacion } from './reparar-dxf.js';
 
 const TOL = 0.05; // mm de tolerancia para unir extremos
 
@@ -528,8 +529,23 @@ export function leerDXF(texto, opts = {}) {
     return { piezas: [], abiertos: [], avisos: [{ nivel: 'error', msg: 'No se encontraron entidades de corte en el DXF.' }], stats: { tipos, capas }, unidades };
   }
 
+  // --- Diagnóstico de reparación. Siempre se mira; se APLICA sólo si quien
+  // cotiza lo pide (`opts.reparar`). Un rectángulo dibujado dos veces se leía
+  // como dos partes encimadas y cotizaba el corte al doble: eso no puede
+  // pasar sin que nadie lo vea, pero tampoco se arregla sin que nadie lo pida.
+  const reparacion = repararSegmentos(corte, { tolHueco: opts.tolHueco });
+  const hayQueReparar = reparacion.reparaciones.length > 0;
+  if (hayQueReparar) {
+    avisos.push({
+      nivel: opts.reparar ? 'info' : 'aviso',
+      codigo: opts.reparar ? 'reparado' : 'reparable',
+      msg: resumenReparacion(reparacion, { aplicada: !!opts.reparar }),
+    });
+  }
+  const segsUsados = opts.reparar ? reparacion.segs : corte;
+
   // --- Encadenar y clasificar
-  const cadenas = encadenar(corte, opts.tolerancia ?? TOL);
+  const cadenas = encadenar(segsUsados, opts.tolerancia ?? TOL);
   const cerrados = cadenas.filter((c) => c.closed && c.segs.length);
   const abiertos = cadenas.filter((c) => !c.closed);
 
@@ -608,10 +624,21 @@ export function leerDXF(texto, opts = {}) {
     grabado: escalar(segsGrabado),
     avisos,
     unidades,
+    // Qué tiene el dibujo para reparar (o qué se reparó, si se pidió), con la
+    // ubicación de cada cosa. `aplicada` dice cuál de los dos es.
+    reparacion: {
+      aplicada: !!opts.reparar && hayQueReparar,
+      disponible: hayQueReparar,
+      reparaciones: reparacion.reparaciones,
+      pendientes: reparacion.pendientes,
+      resumen: reparacion.resumen,
+      tolHueco: reparacion.tolHueco,
+    },
     stats: {
       tipos,
       capas,
-      entidades: corte.length,
+      entidades: segsUsados.length,
+      entidadesOriginales: corte.length,
       contornosCerrados: cerrados.length,
       contornosAbiertos: abiertos.length,
     },
