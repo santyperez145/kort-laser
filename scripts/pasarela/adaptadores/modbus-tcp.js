@@ -14,7 +14,11 @@
 
 import net from 'node:net';
 
-export const FUNCION = { holding: 3, input: 4 };
+/* Las cuatro funciones de LECTURA del estándar. `bobina` (1) y `discreta` (2)
+   leen bits: son las que usa un módulo de entradas digitales para informar
+   un contacto seco, por ejemplo la salida de falla de la fuente. */
+export const FUNCION = { bobina: 1, discreta: 2, holding: 3, input: 4 };
+const ES_BIT = new Set(['bobina', 'discreta']);
 
 export class ModbusTCP {
   constructor({ host, puerto = 502, unidad = 1, timeoutMs = 3000 } = {}) {
@@ -50,11 +54,14 @@ export class ModbusTCP {
     if (this.sock) { this.sock.destroy(); this.sock = null; }
   }
 
-  /** Lee `cantidad` registros de 16 bits. Devuelve un Buffer. */
+  /** Lee `cantidad` registros de 16 bits (o bits, si el tipo es de bits).
+      Devuelve el Buffer de datos tal como viene: los bits empaquetados de a
+      ocho, el primero en el bit menos significativo del primer byte. */
   leer(tipo, direccion, cantidad) {
     const fn = FUNCION[tipo];
     if (!fn) return Promise.reject(new Error(`Tipo de registro desconocido: ${tipo}`));
-    if (cantidad < 1 || cantidad > 125) return Promise.reject(new Error('Modbus lee entre 1 y 125 registros por vez'));
+    const maximo = ES_BIT.has(tipo) ? 2000 : 125;
+    if (cantidad < 1 || cantidad > maximo) return Promise.reject(new Error(`Modbus lee entre 1 y ${maximo} por vez`));
 
     return new Promise((resolve, reject) => {
       if (!this.sock) return reject(new Error('sin conexión'));
@@ -141,7 +148,30 @@ export function decodificar(buf, desplazamiento, campo) {
 }
 
 /** Cuántos registros ocupa un campo. */
-export const anchoDe = (campo) => (/32$/.test(campo.tipo || 'uint16') ? 2 : 1);
+export const anchoDe = (campo) => (ES_BIT.has(campo.fn) ? 1 : /32$/.test(campo.tipo || 'uint16') ? 2 : 1);
+
+/**
+ * Lee un valor según su definición: un número decodificado, o 0/1 si es un
+ * contacto (`fn: bobina|discreta`, o `bit` dentro de un registro).
+ *
+ * `invertido: true` es para contactos normalmente CERRADOS. Muchas salidas de
+ * falla son NC a propósito —un cable cortado tiene que leerse como falla, no
+ * como "todo bien"— y leerlas sin invertir mostraría alarma permanente con la
+ * máquina sana, o peor, nada con la máquina en falla.
+ */
+export async function leerValor(cliente, def) {
+  const fn = def.fn || 'holding';
+  const buf = await cliente.leer(fn, def.registro, anchoDe(def));
+  let v;
+  if (ES_BIT.has(fn)) v = buf[0] & 1;
+  else if (Number.isInteger(def.bit)) v = (buf.readUInt16BE(0) >> def.bit) & 1;
+  else return decodificar(buf, 0, def);
+  return def.invertido ? 1 - v : v;
+}
+
+/* Si el estado sale de contactos, gana el primero activo en este orden: una
+   falla tapa todo lo demás, y "produciendo" sólo cuenta si no hay falla. */
+const PRIORIDAD_CONTACTOS = ['alarma', 'pausada', 'produciendo', 'preparando'];
 
 /**
  * Traduce un código de alarma a texto. 0 es "sin alarma" en todos los equipos
@@ -185,8 +215,7 @@ export function crearAdaptadorModbus(cfg, { alAvisar = () => {} } = {}) {
       let fallas = 0;
       for (const c of campos) {
         try {
-          const buf = await cliente.leer(c.fn || 'holding', c.registro, anchoDe(c));
-          valores[c.nombre] = decodificar(buf, 0, c);
+          valores[c.nombre] = await leerValor(cliente, c);
         } catch (e) {
           fallas++;
           alAvisar(`[${c.nombre}] registro ${c.registro}: ${e.message}`);
@@ -195,8 +224,7 @@ export function crearAdaptadorModbus(cfg, { alAvisar = () => {} } = {}) {
       for (const [clave, def] of [['_estado', cfg.estado], ['_alarma', cfg.alarma]]) {
         if (!def || !Number.isInteger(def.registro)) continue;
         try {
-          const buf = await cliente.leer(def.fn || 'holding', def.registro, 1);
-          const crudo = buf.readUInt16BE(0);
+          const crudo = await leerValor(cliente, def);
           valores[clave] = clave === '_estado'
             ? (def.mapa?.[crudo] || def.mapa?.[String(crudo)] || null)
             : textoAlarma(crudo, def.mapa);
@@ -205,6 +233,27 @@ export function crearAdaptadorModbus(cfg, { alAvisar = () => {} } = {}) {
           alAvisar(`[${clave.slice(1)}] registro ${def.registro}: ${e.message}`);
         }
       }
+
+      // Estado armado con contactos sueltos (un módulo de entradas digitales
+      // cableado a las salidas de la fuente). Si UN contacto no se pudo leer,
+      // no se decide el estado: "inactiva" por un cable flojo sería mentir.
+      const contactos = Object.entries(cfg.estado?.contactos || {})
+        .filter(([estado, d]) => PRIORIDAD_CONTACTOS.includes(estado) && d && Number.isInteger(d.registro));
+      if (contactos.length && valores._estado === undefined) {
+        const activos = new Set();
+        let completo = true;
+        for (const [estado, d] of contactos) {
+          try {
+            if (await leerValor(cliente, d)) activos.add(estado);
+          } catch (e) {
+            completo = false;
+            fallas++;
+            alAvisar(`[estado.${estado}] registro ${d.registro}: ${e.message}`);
+          }
+        }
+        if (completo) valores._estado = PRIORIDAD_CONTACTOS.find((e) => activos.has(e)) || 'inactiva';
+      }
+
       // Si no salió NADA, no hay muestra: publicar un "inactiva" sin datos
       // sería decir que la máquina está en espera cuando no sabemos nada.
       const leidos = Object.keys(valores).length;
