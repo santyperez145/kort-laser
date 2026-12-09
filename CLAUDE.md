@@ -258,6 +258,10 @@ Son la razón de ser de varios tests.
    con pequeños tramos abiertos en el contorno exterior y se cobra el repaso
    manual. En automático sólo se aplican a piezas chicas o livianas; forzarlas
    o apagarlas es una decisión explícita del ítem.
+   Van también en ARCOS (un disco o una arandela, que son las que más se
+   vuelcan, quedaban sin puentes) y el segundo se elige lejos del primero. El
+   simulador ofrece forzarlas en el ítem, pero no lo hace solo: suma repaso al
+   precio y el riesgo de vuelco sale de un paso de listones estimado.
 
 ## El sistema se calibra solo
 

@@ -26,7 +26,7 @@
  * Lo que no se puede compensar se dice y se bloquea, no se "acomoda": un
  * agujero o un radio interior más chico que media sangría no sale con láser.
  */
-import { arcSweep, segStart, segEnd, pathArea, partesDe } from './geometry.js';
+import { arcSweep, segStart, segEnd, segLength, pathArea, partesDe } from './geometry.js';
 import { sangria } from './optica.js';
 import { aplicarMicroUniones } from './micro-uniones.js';
 
@@ -274,7 +274,7 @@ export function trasladarMicroUniones(plan, original, compensada) {
   if (!plan?.activa || !compensada?.indices) return plan;
   const partesO = partesDe(original);
   const partesC = partesDe(compensada.shape);
-  const largo = (s) => (s?.t === 'L' ? Math.hypot(s.x2 - s.x1, s.y2 - s.y1) : 0);
+  const largo = (s) => (s ? segLength(s) : 0);
   const uniones = plan.uniones.map((u) => {
     const nuevo = compensada.indices[u.parteIndex]?.[u.segIndex];
     if (nuevo == null) return null;
