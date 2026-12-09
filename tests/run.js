@@ -76,6 +76,7 @@ import { planReposicion, requerimientosDeCotizacion } from '../src/core/reposici
 import { normalizarMuestra, resumirTelemetria, serieTelemetria, recorridoCabezal } from '../src/core/telemetria.js';
 import { decodificar, anchoDe, armarMuestra } from '../scripts/puente-maquina.js';
 import { crearPlanProduccion, aplicarEventoTaller, resumenTaller, retazoSeguroDePrograma } from '../src/core/produccion.js';
+import { fotoCostoPrevisto, costoRealDeOrden, materialConsumido, tasasDeHoy } from '../src/core/costo-real.js';
 import { aplicarEventoCalidad, evaluarMedicion, resumenCalidad } from '../src/core/calidad.js';
 import { auditarFabricabilidad } from '../src/core/fabricabilidad.js';
 import { segmentarPieza } from '../src/core/segmentacion.js';
@@ -5402,6 +5403,114 @@ test('una no conformidad conserva el origen y alimenta la reposición', () => {
   assert.equal(resumenCalidad(orden).reposiciones, 2);
   orden = aplicarEventoCalidad(orden, { tipo:'cerrar-no-conformidad', id:'nc-1', resolucion:'Recortadas y controladas' });
   assert.equal(resumenCalidad(orden).reposiciones, 0);
+});
+
+/* ================================================================== */
+grupo('Costo real por OT');
+
+const cotiReal = cotizarPresupuesto({
+  items: [{ nombre: 'Ménsula', shape: makeShape(rect(0, 0, 300, 200, 10), [circle(80, 100, 12)]),
+    materialId: 'acero-sae1010', espesor: 2, cantidad: 20, plegado: { pliegues: 2, largoPliegue: 200, angulo: 90 } }],
+}, CTX);
+const fotoReal = fotoCostoPrevisto(cotiReal);
+const ordenBase = () => ({ id: 'ot-real', resumen: cotiReal.resumen, costoPrevisto: fotoReal, planProduccion: crearPlanProduccion(cotiReal) });
+const confirmarTodas = (orden, origen = 'chapa-nueva', extra = {}) => {
+  for (const p of orden.planProduccion.programas) {
+    p.layout.forEach((_, ci) => { orden = aplicarEventoTaller(orden, { tipo: 'confirmar-chapa', programaId: p.id, chapaIndice: ci, origen, ...extra }); });
+  }
+  return orden;
+};
+const segPrevistos = (clave) => fotoReal.items.reduce((a, it) => a + it.segundos[clave], 0);
+
+test('la foto del previsto suma lo mismo que la cotización', () => {
+  const suma = fotoReal.items.reduce((a, it) => a + it.costos.material + it.costos.corte + it.costos.gas + it.costos.plegado + it.costos.manual + it.costos.externos, 0);
+  assert.ok(Math.abs(suma - cotiReal.resumen.costo) < 0.01, `${suma} vs ${cotiReal.resumen.costo}`);
+  assert.ok(fotoReal.tasas.precioKg['acero-sae1010'] > 0);
+  assert.ok(fotoReal.items[0].programaId);
+});
+
+test('sin datos reales NO rellena con el previsto: queda incompleto y dice qué falta', () => {
+  const r = costoRealDeOrden(ordenBase(), { materiales: DEFAULT_MATERIALS });
+  assert.equal(r.completo, false);
+  assert.equal(r.real, null);
+  assert.ok(r.rubros.every((x) => x.real === null && x.fuente === 'sin-dato'));
+  assert.ok(r.faltan.length >= 3);
+});
+
+test('tiempo real igual al previsto y precios iguales: desvío de consumo cero en horas', () => {
+  let o = confirmarTodas(ordenBase());
+  o.real = { segundos: segPrevistos('corte') + segPrevistos('plegado'),
+    porProceso: { corte: segPrevistos('corte'), plegado: segPrevistos('plegado') } };
+  const r = costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS });
+  assert.equal(r.completo, true, r.faltan.join(' | '));
+  for (const k of ['corte', 'gas', 'plegado']) {
+    const x = r.rubros.find((y) => y.clave === k);
+    assert.ok(Math.abs(x.desvioConsumo) < 0.01, k);
+    assert.ok(Math.abs(x.desvioPrecio) < 0.01, k);
+  }
+  assert.equal(r.rubros.find((y) => y.clave === 'gas').fuente, 'derivado');
+});
+
+test('la inflación va al desvío de PRECIO, no al de consumo', () => {
+  let o = confirmarTodas(ordenBase());
+  o.real = { porProceso: { corte: segPrevistos('corte'), plegado: segPrevistos('plegado') }, segundos: 1 };
+  const base = costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS });
+  const hoy = { ...fotoReal.tasas, precioKg: { 'acero-sae1010': fotoReal.tasas.precioKg['acero-sae1010'] * 1.2 },
+    costoHoraLaser: fotoReal.tasas.costoHoraLaser * 1.1 };
+  const r = costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS, hoy });
+  const mat = r.rubros.find((y) => y.clave === 'material');
+  const mat0 = base.rubros.find((y) => y.clave === 'material');
+  assert.equal(mat.desvioConsumo, mat0.desvioConsumo);
+  assert.ok(Math.abs(mat.desvioPrecio - mat.real * 0.2) < 0.01);
+  const corte = r.rubros.find((y) => y.clave === 'corte');
+  assert.ok(Math.abs(corte.desvioConsumo) < 0.01);
+  assert.ok(Math.abs(corte.desvioPrecio - corte.real * 0.1) < 0.01);
+  assert.ok(r.real.desvioPrecio > 0);
+  assert.equal(r.real.desvioConsumo, base.real.desvioConsumo);
+});
+
+test('más minutos de máquina es desvío de consumo y baja la utilidad por hora', () => {
+  let o = confirmarTodas(ordenBase());
+  const c = segPrevistos('corte') * 1.5, p = segPrevistos('plegado');
+  o.real = { segundos: c + p, porProceso: { corte: c, plegado: p } };
+  const r = costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS });
+  const corte = r.rubros.find((y) => y.clave === 'corte');
+  assert.ok(Math.abs(corte.desvioPct - 50) < 0.01);
+  assert.ok(r.real.utilidadPorHora < r.previsto.utilidadPorHora);
+});
+
+test('la chapa del cliente cuenta cero y el retazo devuelto descuenta', () => {
+  let o = confirmarTodas(ordenBase(), 'cliente');
+  o.real = { porProceso: { corte: 1, plegado: 1 } };
+  assert.equal(costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS }).rubros.find((y) => y.clave === 'material').real, 0);
+  const sinGuardar = confirmarTodas(ordenBase());
+  const guardando = confirmarTodas(ordenBase(), 'chapa-nueva', { guardarRetazo: true });
+  const kg = (x) => materialConsumido(x, DEFAULT_MATERIALS).reduce((a, p) => a + p.kgNetos, 0);
+  const devuelto = materialConsumido(guardando, DEFAULT_MATERIALS).reduce((a, p) => a + p.kgDevueltos, 0);
+  if (devuelto > 0) assert.ok(Math.abs(kg(sinGuardar) - kg(guardando) - devuelto) < 1e-6);
+  else assert.equal(kg(sinGuardar), kg(guardando));
+});
+
+test('el total suelto con corte y plegado no se reparte inventando proporciones', () => {
+  let o = confirmarTodas(ordenBase());
+  o.real = { segundos: 3600 };
+  const r = costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS });
+  assert.equal(r.rubros.find((y) => y.clave === 'corte').real, null);
+  assert.equal(r.rubros.find((y) => y.clave === 'plegado').real, null);
+  assert.equal(r.completo, false);
+});
+
+test('una chapa sin confirmar deja el material sin dato', () => {
+  const o = ordenBase();
+  o.real = { porProceso: { corte: 1, plegado: 1 } };
+  assert.equal(costoRealDeOrden(o, { materiales: DEFAULT_MATERIALS }).rubros.find((y) => y.clave === 'material').real, null);
+});
+
+test('una OT vieja sin foto compara sólo horas y lo dice', () => {
+  const r = costoRealDeOrden({ resumen: cotiReal.resumen, real: { segundos: 600 } });
+  assert.equal(r.modo, 'parcial');
+  assert.equal(r.completo, false);
+  assert.equal(r.horasReales, 600 / 3600);
 });
 
 if (dbt) {

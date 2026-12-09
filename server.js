@@ -447,6 +447,9 @@ api.post('/ordenes/aprobar', (req, res) => {
     })),
     resumen: presupuesto.resumen,
     planProduccion: presupuesto.planProduccion || null,
+    // Costo previsto por rubro: se congela igual que el plan, para comparar
+    // contra lo consumido sin que un cambio de precio posterior lo mueva.
+    costoPrevisto: presupuesto.costoPrevisto || null,
     // Queda congelado al aprobar: producción necesita lo que pidió ese
     // nesting, aunque después cambien precios o medidas predeterminadas.
     requerimientosChapa: presupuesto.requerimientosChapa || [],
