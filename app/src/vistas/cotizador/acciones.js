@@ -11,7 +11,7 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { descargar } from '@/lib/formato';
 import { miniatura } from '@/lib/miniatura';
-import { generarDXF, generarDXFNesting } from '@core/dxf-write.js';
+import { generarDXF, generarDXFNesting, resumenOrdenDeCorte } from '@core/dxf-write.js';
 import { auditarFabricabilidad } from '@core/fabricabilidad.js';
 import { aplicarMicroUniones } from '@core/micro-uniones.js';
 import { generarPresupuestoPDF, generarOrdenTrabajoPDF, generarEtiquetasPiezasPDF } from '@core/quote-pdf.js';
@@ -70,13 +70,19 @@ export function descargarDXFNesting(item, resuelto, r) {
   let n = 0;
   const shape = shapeProduccion(resuelto.shape, r);
   for (const chapa of r.nesting.layout) {
-    const dxf = generarDXFNesting(chapa, { p: shape }, { lineaComun: r.nesting.lineaComun || null });
+    const dxf = generarDXFNesting(chapa, { p: shape }, { lineaComun: r.nesting.lineaComun || null, espesor: item.espesor });
     const nombre = `nesting-${limpio(item.nombre)}-chapa${chapa.indice}.dxf`;
     descargar(nombre, dxf, 'application/dxf');
     api.guardarArchivo(nombre, dxf, 'dxf').catch(() => {});
     if (++n >= 6) break; // no inundar la carpeta de descargas
   }
-  toast.success(`${n} chapa(s) exportada(s)`);
+  toast.success(`${n} chapa(s) exportada(s) en orden de corte térmico`, { description: textoOrdenDeCorte(resumenOrdenDeCorte(r.nesting.layout[0], { p: shape }, { espesor: item.espesor })) });
+}
+
+/** Una línea para el operario: qué ganó el orden térmico en la primera chapa. */
+export function textoOrdenDeCorte({ filas, termico }) {
+  const baja = filas.calorMedio > 0 ? Math.round((1 - termico.calorMedio / filas.calorMedio) * 100) : 0;
+  return `Contra cortar por filas: calor acumulado ${baja >= 0 ? '−' : '+'}${Math.abs(baja)} %, pasadas sobre piezas sueltas ${filas.pasadasSobreSueltas} → ${termico.pasadasSobreSueltas}.`;
 }
 
 export async function exportarPDF({ doc, coti, config, resueltos, actualizarDoc }) {

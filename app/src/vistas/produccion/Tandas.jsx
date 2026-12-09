@@ -20,7 +20,8 @@ import { Campo, Entrada, Selector, Opcion } from '@/componentes/ui/campos';
 import { VisorNesting } from '@/componentes/visores/VisorNesting';
 import { gruposCombinables, armarTanda, tandasActivas, puedeDeshacerTanda } from '@core/tandas.js';
 import { retazoSeguroDePrograma } from '@core/produccion.js';
-import { generarDXFNesting } from '@core/dxf-write.js';
+import { generarDXFNesting, resumenOrdenDeCorte } from '@core/dxf-write.js';
+import { textoOrdenDeCorte } from '../cotizador/acciones';
 import { aplicarMicroUniones } from '@core/micro-uniones.js';
 
 export function usarTandas() {
@@ -119,12 +120,12 @@ export function VistaTanda({ tanda, ordenes, alCerrar }) {
       return [id, mu?.activa ? aplicarMicroUniones(f, mu) : f];
     }));
     for (const ch of tanda.layout) {
-      const dxf = generarDXFNesting(ch, formas, { titulo: `KORT - Tanda ${tanda.numero} - Chapa ${ch.indice} - ${ch.w}x${ch.h} mm` });
+      const dxf = generarDXFNesting(ch, formas, { espesor: tanda.espesor, titulo: `KORT - Tanda ${tanda.numero} - Chapa ${ch.indice} - ${ch.w}x${ch.h} mm` });
       const nombre = `tanda-${tanda.numero}-chapa${ch.indice}.dxf`;
       descargar(nombre, dxf, 'application/dxf');
       api.guardarArchivo(nombre, dxf, 'dxf').catch(() => {});
     }
-    toast.success(`${tanda.layout.length} chapa(s) exportada(s)`);
+    toast.success(`${tanda.layout.length} chapa(s) exportada(s) en orden de corte térmico`, { description: textoOrdenDeCorte(resumenOrdenDeCorte(tanda.layout[0], formas, { espesor: tanda.espesor })) });
   };
 
   const deshacer = puedeDeshacerTanda(tanda, ordenes);

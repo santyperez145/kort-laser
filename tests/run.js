@@ -6514,6 +6514,62 @@ test('una OT vieja sin foto compara sólo horas y lo dice', () => {
 });
 
 /* ================================================================== */
+grupo('Orden de corte: calor y piezas sueltas');
+
+const OC = await import('../src/core/orden-corte.js');
+const DW = await import('../src/core/dxf-write.js');
+const PLACA_OC = makeShape(rect(0, 0, 150, 100), [circle(20, 20, 5), circle(130, 20, 5), circle(20, 80, 5), circle(130, 80, 5), circle(75, 50, 15)]);
+function opsDeChapa(piezas, forma, chapa) {
+  const r = nest([{ id: 'p', nombre: 'p', w: 150, h: 100, cantidad: piezas, shape: forma }], chapa, OPTS_B);
+  const ch = r.chapas[0];
+  return { ch, ops: DW.operacionesDeCorte(ch.piezas.map((p) => ({ shape: DW.ubicarEnChapa(forma, p), dx: 0, dy: 0 }))) };
+}
+
+test('el orden térmico reparte el calor y casi no pasa sobre piezas sueltas', () => {
+  const chapa = { w: 1500, h: 1000 };
+  const { ops } = opsDeChapa(60, PLACA_OC, chapa);
+  const termico = OC.ordenTermico(ops, { ...chapa, espesor: 2 });
+  assert.equal(OC.ordenValido(ops, termico), true, 'agujeros antes que su contorno, todo una vez');
+  const a = OC.evaluarOrden(DW.ordenPorFilas(ops), { ...chapa, espesor: 2 });
+  const b = OC.evaluarOrden(termico, { ...chapa, espesor: 2 });
+  // Medido: calor medio 45,7 → 21,0; pasadas 53 → 6; rápidos 66,9 m → 31,1 m
+  assert.ok(b.calorMedio < 0.6 * a.calorMedio, `${a.calorMedio} → ${b.calorMedio}`);
+  assert.ok(b.calorP90 < 0.6 * a.calorP90, `${a.calorP90} → ${b.calorP90}`);
+  assert.ok(b.pasadasSobreSueltas * 3 <= a.pasadasSobreSueltas, `${a.pasadasSobreSueltas} → ${b.pasadasSobreSueltas}`);
+  assert.ok(b.rapidoMM <= a.rapidoMM * 1.2, 'no se paga con recorrido en vacío');
+});
+
+test('una pieza anidada adentro de un agujero se corta antes que ese agujero', () => {
+  const arandela = makeShape(circle(200, 200, 200), [circle(200, 200, 150)]);
+  const plaquita = makeShape(rect(0, 0, 90, 40));
+  const lista = [
+    { shape: arandela, dx: 0, dy: 0 },
+    { shape: plaquita, dx: 155, dy: 180 }, // adentro del agujero de la arandela
+  ];
+  const ops = DW.operacionesDeCorte(lista);
+  const orden = OC.ordenTermico(ops, { w: 500, h: 500, espesor: 2 });
+  assert.equal(OC.ordenValido(ops, orden), true);
+  const pos = (pred) => orden.findIndex(pred);
+  const plaquitaFuera = pos((o) => o.piezaIndex === 1 && o.tipo === 'exterior');
+  const agujero = pos((o) => o.piezaIndex === 0 && o.tipo === 'interior');
+  const arandelaFuera = pos((o) => o.piezaIndex === 0 && o.tipo === 'exterior');
+  assert.ok(plaquitaFuera < agujero && agujero < arandelaFuera);
+});
+
+test('el DXF de nesting sale en orden térmico sin perder ni repetir contornos', () => {
+  const chapa = { w: 1500, h: 1000 };
+  const { ch } = opsDeChapa(30, PLACA_OC, chapa);
+  const cuenta = (dxf) => (dxf.match(/\n(CIRCLE|LINE|ARC|LWPOLYLINE)\r?\n/g) || []).length;
+  const termico = DW.generarDXFNesting(ch, { p: PLACA_OC }, { espesor: 2 });
+  const filas = DW.generarDXFNesting(ch, { p: PLACA_OC }, { ordenCorte: 'filas' });
+  assert.ok(cuenta(termico) > 150, 'cuenta entidades');
+  assert.equal(cuenta(termico), cuenta(filas));
+  assert.notEqual(termico, filas);
+  const res = DW.resumenOrdenDeCorte(ch, { p: PLACA_OC }, { espesor: 2 });
+  assert.ok(res.termico.pasadasSobreSueltas <= res.filas.pasadasSobreSueltas);
+});
+
+/* ================================================================== */
 grupo('Tandas: varias OT en la misma chapa');
 
 const T = await import('../src/core/tandas.js');

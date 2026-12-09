@@ -13,6 +13,7 @@
 import { TAU, deg, partesDe, pathBBox, pointInPath, transformShape, transformPath } from './geometry.js';
 import { colocacionDePieza } from './nesting.js';
 import { detectarLineasComunes } from './linea-comun.js';
+import { ordenTermico, evaluarOrden } from './orden-corte.js';
 
 export const CAPAS = {
   CORTE: { nombre: 'CORTE', color: 7 },
@@ -132,7 +133,12 @@ function centroBBox(b) {
   return { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
 }
 
-function planDeCorteSeguro(lista) {
+/**
+ * Las operaciones de corte (agujeros y contornos) con sus dependencias:
+ * un agujero antes que el contorno de su pieza, y una pieza que vive dentro
+ * del agujero de otra antes que ese agujero. El orden lo decide otro.
+ */
+export function operacionesDeCorte(lista) {
   const ops = [];
   let seq = 0;
   for (const [piezaIndex, { shape, dx = 0, dy = 0 }] of lista.entries()) {
@@ -179,7 +185,11 @@ function planDeCorteSeguro(lista) {
       if (pointInPath(agujero.path, exterior.centro.x, exterior.centro.y)) agujero.deps.add(exterior.id);
     }
   }
+  return ops;
+}
 
+/** Por filas: de arriba abajo y de izquierda a derecha. */
+export function ordenPorFilas(ops) {
   const pendientes = new Map(ops.map((op) => [op.id, op]));
   const hechos = new Set();
   const salida = [];
@@ -265,8 +275,13 @@ export function generarDXF(shapes, opts = {}) {
   }
 
   // El orden importa en taller: interiores antes que exteriores y piezas
-  // contenidas antes del agujero que las libera.
-  for (const op of planDeCorteSeguro(lista)) writePath(b, op.layer, op.path);
+  // contenidas antes del agujero que las libera. En una chapa anidada además
+  // se reparte el calor y se evita pasar sobre piezas sueltas (orden-corte.js).
+  const ops = operacionesDeCorte(lista);
+  const orden = opts.ordenCorte === 'termico'
+    ? ordenTermico(ops, { w: opts.marco?.w, h: opts.marco?.h, espesor: opts.espesor })
+    : ordenPorFilas(ops);
+  for (const op of orden) writePath(b, op.layer, op.path);
 
   for (const { shape, dx = 0, dy = 0 } of lista) {
     const mv = (p) => moverPath(p, dx, dy);
@@ -317,6 +332,7 @@ export function generarDXFNesting(chapaLayout, shapesById, opts = {}) {
     lineasComunes.push(...det.compartidos);
   }
   const dxf = generarDXF(items, {
+    ordenCorte: 'termico',
     ...opts,
     marco: { w: chapaLayout.w, h: chapaLayout.h, contorno: chapaLayout.contorno },
     titulo: opts.titulo || `KORT - Chapa ${chapaLayout.indice} - ${chapaLayout.w}x${chapaLayout.h} mm`,
@@ -326,6 +342,22 @@ export function generarDXFNesting(chapaLayout, shapesById, opts = {}) {
     lineasComunes,
   });
   return dxf;
+}
+
+/**
+ * Cómo queda el orden de corte de una chapa contra el orden por filas.
+ * Para decírselo a quien exporta: cuánto calor se reparte y cuántas veces el
+ * cabezal pasaría sobre una pieza ya suelta.
+ */
+export function resumenOrdenDeCorte(chapaLayout, shapesById, opts = {}) {
+  const lista = [];
+  for (const p of chapaLayout.piezas) if (shapesById[p.id]) lista.push({ shape: ubicarEnChapa(shapesById[p.id], p), dx: 0, dy: 0 });
+  const ops = operacionesDeCorte(lista);
+  const dims = { w: chapaLayout.w, h: chapaLayout.h, espesor: opts.espesor };
+  return {
+    filas: evaluarOrden(ordenPorFilas(ops), dims),
+    termico: evaluarOrden(ordenTermico(ops, dims), dims),
+  };
 }
 
 /**

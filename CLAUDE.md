@@ -563,6 +563,13 @@ por ocupar la máquina, y el aviso es de error.
   el servidor revalida la tanda entera con la geometría de las OT, nunca con
   la que manda el navegador.
 
+- **El orden del DXF de nesting es térmico, y el calor es un ÍNDICE.**
+  `orden-corte.js` respeta siempre las dependencias de
+  `operacionesDeCorte()` (agujeros antes que su contorno, pieza en un
+  agujero antes que ese agujero); `ordenValido()` lo verifica. El índice de
+  calor compara dos órdenes de la misma chapa: no mostrarlo en °C. No toca el
+  precio.
+
 - **El DXF de nesting ubica cada pieza con `colocacionDePieza()`**, que vive
   en `nesting.js` al lado del motor. Giraba 90° cualquier pieza con `rot`
   distinto de cero: las que el motor puso a 180° o 270° salían encimadas en
