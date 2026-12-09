@@ -1,9 +1,18 @@
 /** Estado de taller y fotografía inmutable del plan vendido. */
 import { rectangulosInscriptos } from './huecos.js';
+import { aplicarMicroUniones } from './micro-uniones.js';
+import { GIROS_LAMINADO } from './laminado.js';
 
 const copiar = (valor) => valor == null ? valor : JSON.parse(JSON.stringify(valor));
 
-export function crearPlanProduccion(cotizacion, itemsOriginales = []) {
+/**
+ * @param {Object} cotizacion       resultado de `cotizarPresupuesto`
+ * @param {Array}  itemsOriginales  los ítems del documento (nombre, plegado…)
+ * @param {Array}  formas           la geometría de cada ítem, alineada con
+ *   `cotizacion.items`. Se congela en el programa: es lo que permite volver a anidar el programa junto con el de
+ *   otra OT sin reconstruir piezas con una biblioteca que pudo cambiar.
+ */
+export function crearPlanProduccion(cotizacion, itemsOriginales = [], formas = []) {
   const programas = new Map();
   const operaciones = [];
   for (let indice = 0; indice < (cotizacion?.items || []).length; indice++) {
@@ -40,12 +49,32 @@ export function crearPlanProduccion(cotizacion, itemsOriginales = []) {
       // y el DXF del taller tiene que marcar los mismos tramos compartidos.
       lineaComun: n.lineaComun ? copiar(n.lineaComun) : null,
     });
-    programas.get(clave).items.push({
+    const programa = programas.get(clave);
+    const idEnLayout = n.idEnLayout || 'p';
+    // La chapa del cliente no se mezcla con trabajos de otro
+    if (original.materialCliente === true) programa.materialCliente = true;
+    if (formas[indice]) {
+      programa.formas ||= {};
+      programa.formas[idEnLayout] = copiar(formas[indice]);
+      // Las micro-uniones son de producción: se guardan aparte y se aplican
+      // al exportar, nunca a la forma con la que se anida
+      if (r.microUniones?.activa) (programa.microUniones ||= {})[idEnLayout] = copiar(r.microUniones);
+      if (r.laminado?.sentido) (programa.giros ||= {})[idEnLayout] = GIROS_LAMINADO[r.laminado.sentido];
+    }
+    programa.items.push({
       itemIndice: indice, idEnLayout: n.idEnLayout || 'p',
       nombre: r.nombre || original.nombre || `Pieza ${indice + 1}`, cantidad: r.cantidad,
     });
   }
   return { version: 1, creado: new Date().toISOString(), programas: [...programas.values()], operaciones };
+}
+
+/** La pieza como se CORTA: con sus micro-uniones si las lleva. */
+export function formaDeCorte(programa, idEnLayout) {
+  const forma = programa?.formas?.[idEnLayout];
+  if (!forma) return null;
+  const mu = programa.microUniones?.[idEnLayout];
+  return mu?.activa ? aplicarMicroUniones(forma, mu) : forma;
 }
 
 const programaDe = (orden, id) => (orden?.planProduccion?.programas || []).find((p) => p.id === id);
@@ -128,6 +157,8 @@ export function aplicarEventoTaller(orden, evento, fecha = new Date().toISOStrin
     const ci = Number(evento.chapaIndice);
     if (!Number.isInteger(ci) || !programa.layout?.[ci]) throw new Error('La chapa no existe en el programa guardado.');
     if (!['chapa-nueva', 'retazo', 'cliente'].includes(evento.origen)) throw new Error('Origen de chapa inválido.');
+    const enTanda = siguiente.taller.corte.programas[evento.programaId]?.tanda;
+    if (enTanda) throw new Error(`Este programa se corta en la tanda ${enTanda.numero || enTanda.id}: la chapa se confirma ahí.`);
     const ep = siguiente.taller.corte.programas[evento.programaId] ||= { piezas: {} };
     ep.chapas ||= {};
     const medidas = { w: Number(evento.w || programa.layout[ci].w), h: Number(evento.h || programa.layout[ci].h) };

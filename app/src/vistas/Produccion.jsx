@@ -17,6 +17,7 @@ import { costoRealDeOrden, tasasDeHoy } from '@core/costo-real.js';
 import { calcularCostoHoraMaquina, calcularEstructura } from '@core/costos.js';
 import { DEFAULT_MACHINE, DEFAULT_PLEGADORA } from '@core/cutting.js';
 import { DEFAULT_GUILLOTINA } from '@core/guillotina.js';
+import { PanelTandas, VistaTanda, usarTandas } from './produccion/Tandas';
 
 const FLUJO = ['pendiente', 'material', 'corte', 'plegado', 'terminado', 'entregado'];
 
@@ -61,6 +62,7 @@ function Clasificador({ orden, guardarEvento, guardarCalidad }) {
   const programas = orden.planProduccion?.programas || [];
   const programa = programas.find((p) => p.id === programaId) || programas[0];
   const estados = orden.taller?.corte?.programas?.[programa?.id]?.piezas || {};
+  const enTanda = orden.taller?.corte?.programas?.[programa?.id]?.tanda;
   const resumen = resumenTaller(orden);
   if (!programa) return <Aviso nivel="aviso">Esta OT es anterior al plan visual. Podés moverla de etapa, pero no se inventa un nesting recalculado: reabrí y guardá el presupuesto si necesitás clasificar pieza por pieza.</Aviso>;
   const alPieza = (_p, indice, clave) => {
@@ -94,7 +96,9 @@ function Clasificador({ orden, guardarEvento, guardarCalidad }) {
       <div className="mt-3 grid gap-3 sm:grid-cols-3"><Campo etiqueta="Causa"><Selector valor={rechazo.causa} alCambiar={(v)=>setRechazo({...rechazo,causa:v})}>{CAUSAS_NO_CONFORMIDAD.map(([id,txt])=><Opcion key={id} valor={id}>{txt}</Opcion>)}</Selector></Campo><Campo etiqueta="Acción"><Selector valor={rechazo.accion} alCambiar={(v)=>setRechazo({...rechazo,accion:v})}>{ACCIONES_NO_CONFORMIDAD.map(([id,txt])=><Opcion key={id} valor={id}>{txt}</Opcion>)}</Selector></Campo><Campo etiqueta="Detalle"><Entrada value={rechazo.detalle} onChange={(e)=>setRechazo({...rechazo,detalle:e.target.value})} placeholder="Defecto observado"/></Campo></div>
       <div className="mt-3 flex justify-end"><Boton tono="peligro" onClick={confirmarRechazo}><TriangleAlert/> Confirmar rechazo</Boton></div>
     </div>}
-    <ConfirmacionChapa orden={orden} programa={programa} chapa={chapa} guardarEvento={guardarEvento}/>
+    {enTanda
+      ? <Aviso nivel="info"><b>Este programa se corta en la tanda {enTanda.numero}</b>, junto con piezas de otras OT. La chapa física se confirma en la tanda; acá las piezas se siguen clasificando como siempre.</Aviso>
+      : <ConfirmacionChapa orden={orden} programa={programa} chapa={chapa} guardarEvento={guardarEvento}/>}
     <p className="text-xs text-tenue">Tocá una pieza para retirarla. Si la volvés a tocar, el sistema exige causa y acción antes de rechazarla.</p>
   </div>;
 }
@@ -278,6 +282,9 @@ export function VistaProduccion() {
   const recargarCalibracion = usarEstado((s) => s.recargarCalibracion);
   const { data: ordenes = [], isLoading } = useQuery({ queryKey:['ordenes'], queryFn:() => api.get('ordenes'), refetchInterval:15000 });
   const [seleccion, setSeleccion] = useState(null);
+  const { data: tandas = [] } = usarTandas();
+  const [tandaVista, setTandaVista] = useState(null);
+  const tanda = tandas.find((t) => t.id === tandaVista && t.estado !== 'deshecha');
   const abiertas = useMemo(() => ordenes.filter((o) => !['entregado','cancelado'].includes(o.estado)), [ordenes]);
   const orden = ordenes.find((o) => o.id === seleccion) || abiertas[0] || ordenes[0];
   useEffect(() => { if (!seleccion && orden) setSeleccion(orden.id); }, [seleccion, orden]);
@@ -300,8 +307,11 @@ export function VistaProduccion() {
   };
   if (isLoading) return <div className="p-6 text-sm text-suave">Cargando producción…</div>;
   return <div className="grid min-h-[calc(100vh-110px)] gap-4 p-3 lg:grid-cols-[310px_minmax(0,1fr)] lg:p-4">
-    <Panel><PanelCab><Factory className="size-4 text-corte-500"/><PanelTitulo>Cola de taller · {abiertas.length} activas</PanelTitulo></PanelCab><PanelCuerpo sinPad>{ordenes.length ? ordenes.map((o)=><TarjetaOrden key={o.id} orden={o} activa={o.id===orden?.id} alElegir={()=>setSeleccion(o.id)}/>) : <Vacio titulo="No hay órdenes" detalle="Aprobá un presupuesto para crear la primera OT."/>}</PanelCuerpo></Panel>
-    {orden ? <main className="min-w-0 space-y-4">
+    <div className="space-y-4">
+    <Panel><PanelCab><Factory className="size-4 text-corte-500"/><PanelTitulo>Cola de taller · {abiertas.length} activas</PanelTitulo></PanelCab><PanelCuerpo sinPad>{ordenes.length ? ordenes.map((o)=><TarjetaOrden key={o.id} orden={o} activa={!tanda && o.id===orden?.id} alElegir={()=>{ setSeleccion(o.id); setTandaVista(null); }}/>) : <Vacio titulo="No hay órdenes" detalle="Aprobá un presupuesto para crear la primera OT."/>}</PanelCuerpo></Panel>
+    <PanelTandas ordenes={ordenes} tandas={tandas} tandaVista={tanda?.id} alVer={setTandaVista}/>
+    </div>
+    {tanda ? <main className="min-w-0"><VistaTanda tanda={tanda} ordenes={ordenes} alCerrar={() => setTandaVista(null)}/></main> : orden ? <main className="min-w-0 space-y-4">
       <Panel><PanelCuerpo><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2"><h1 className="text-xl font-bold">OT {orden.numero}</h1><InsigniaEstado mapa={ESTADOS_OT} estado={orden.estado}/></div><p className="text-sm text-suave">{orden.cliente?.nombre || 'Sin cliente'} · entrega {fecha(orden.fechaEntrega)}</p></div><div className="flex flex-wrap gap-1">{FLUJO.map((e)=><Boton key={e} tam="sm" tono={e===orden.estado?'corte':'neutro'} onClick={()=>mover(e)}>{ESTADOS_OT[e].txt}</Boton>)}</div></div></PanelCuerpo></Panel>
       <Panel><PanelCab><PanelTitulo>Clasificación visual de corte</PanelTitulo></PanelCab><PanelCuerpo><Clasificador orden={orden} guardarEvento={evento} guardarCalidad={eventoCalidad}/></PanelCuerpo></Panel>
       {resumenTaller(orden).reposiciones > 0 && <Aviso nivel="aviso"><TriangleAlert className="inline size-4"/> Hay {resumenTaller(orden).reposiciones} pieza(s) rechazadas. La cola de recorte se mantiene hasta reclasificarlas.</Aviso>}

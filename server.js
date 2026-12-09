@@ -33,6 +33,7 @@ import {
 import { normalizarMuestra, resumirTelemetria, serieTelemetria, recorridoCabezal } from './src/core/telemetria.js';
 import { actividadMaquina } from './src/core/actividad-maquina.js';
 import { aplicarEventoTaller } from './src/core/produccion.js';
+import { validarTanda, confirmarChapaTanda, consumoTandaDeOrden, puedeDeshacerTanda, tandasActivas } from './src/core/tandas.js';
 import { aplicarEventoCalidad } from './src/core/calidad.js';
 import {
   COOKIE_ACCESO, cargarClave, crearFreno, esPedidoLocal, igualesSeguro, leerCookie,
@@ -89,6 +90,11 @@ const esquemaRestaurar = z.object({
 });
 
 const esquemaRespaldo = z.record(z.string(), z.unknown());
+
+const esquemaTanda = z.object({
+  miembros: z.array(z.object({ ordenId: z.string().min(1).max(80), programaId: z.string().min(1).max(200) })).min(2).max(40),
+  layout: z.array(z.record(z.string(), z.unknown())).min(1).max(200),
+});
 
 const esquemaAprobar = z.object({
   presupuestoId: z.string().min(1),
@@ -563,6 +569,145 @@ api.put('/ordenes/:id/calidad', (req, res, siguiente) => {
   } catch (error) { res.status(400).json({ error:error.message }); }
 });
 
+/** La tanda activa en la que está esta OT, si hay una. */
+const tandaDeOrden = (ordenId) => tandasActivas(db.leer('tandas') || [])
+  .find((t) => (t.miembros || []).some((m) => m.ordenId === ordenId));
+
+/* ------------------------------------------------------------------ */
+/* Tandas: programas que juntan varias OT en la misma chapa (tandas.js)  */
+/* ------------------------------------------------------------------ */
+
+const mismosMiembros = (a, b) => {
+  const k = (ms) => ms.map((m) => `${m.ordenId}|${m.programaId}`).sort().join(';');
+  return k(a) === k(b);
+};
+
+api.get('/tandas', (_req, res) => res.json(db.leer('tandas') || []));
+
+api.post('/tandas', (req, res) => {
+  const cuerpo = validar(esquemaTanda, req.body);
+  try {
+    const salida = db.transaccion(() => {
+      const tandas = db.leer('tandas') || [];
+      // Una respuesta perdida no arma dos tandas con los mismos programas
+      const repetida = tandasActivas(tandas).find((t) => mismosMiembros(t.miembros, cuerpo.miembros));
+      if (repetida) return { tanda: repetida, repetido: true };
+      const ordenes = db.lista('ordenes');
+      const prod = (db.leer('config') || {}).produccion || {};
+      const v = validarTanda({ miembros: cuerpo.miembros, layout: cuerpo.layout }, ordenes, tandas, {
+        separacion: prod.separacionPiezas ?? 5, margen: prod.margenChapa ?? 10,
+      });
+      if (!v.ok) {
+        const error = new Error(`No se puede armar la tanda: ${v.motivo}.`);
+        error.status = 409;
+        throw error;
+      }
+      const tanda = { ...v.tanda, id: nuevoId(), numero: db.siguienteNumero('TC'), estado: 'pendiente', creado: new Date().toISOString() };
+      for (const m of tanda.miembros) {
+        const orden = db.obtener('ordenes', m.ordenId);
+        const taller = orden.taller || { version: 1, corte: { programas: {} }, plegado: { items: {} } };
+        taller.corte ||= { programas: {} };
+        taller.corte.programas ||= {};
+        taller.corte.programas[m.programaId] = {
+          ...(taller.corte.programas[m.programaId] || {}),
+          tanda: { id: tanda.id, numero: tanda.numero },
+          consumoTanda: consumoTandaDeOrden(tanda, m.ordenId, m.programaId),
+        };
+        db.actualizar('ordenes', m.ordenId, { taller }, req.operario);
+      }
+      db.escribir('tandas', [...tandas, tanda], req.operario);
+      return { tanda, repetido: false };
+    });
+    res.status(salida.repetido ? 200 : 201).json(salida);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
+});
+
+/** Confirmar la chapa física de la tanda: reparte el consumo a cada OT. */
+api.put('/tandas/:id/chapa', (req, res) => {
+  try {
+    const salida = db.transaccion(() => {
+      const tandas = db.leer('tandas') || [];
+      const i = tandas.findIndex((t) => t.id === req.params.id && t.estado !== 'deshecha');
+      if (i < 0) {
+        const error = new Error('La tanda no existe.');
+        error.status = 404;
+        throw error;
+      }
+      const evento = { ...req.body, operario: req.operario || req.body?.operario || '' };
+      const tanda = { ...confirmarChapaTanda(tandas[i], evento), estado: 'corte' };
+      tandas[i] = tanda;
+      const ci = Number(evento.chapaIndice);
+      const confirmada = tanda.taller.chapas[ci];
+      if (confirmada.guardarRetazo && confirmada.retazo?.util) {
+        const origen = `TANDA:${tanda.id}:${ci}`;
+        const retazos = db.leer('retazos') || [];
+        if (!retazos.some((r) => r.origen === origen)) {
+          retazos.push(normalizarRetazo({
+            id: nuevoId(), materialId: tanda.materialId, espesor: tanda.espesor,
+            w: confirmada.retazo.w, h: confirmada.retazo.h, cantidad: 1,
+            estado: 'disponible', ubicacion: confirmada.ubicacion, lote: confirmada.lote, origen,
+            notas: `Franja intacta recuperada de la tanda ${tanda.numero}, chapa ${ci + 1}`,
+            creado: new Date().toISOString(),
+          }));
+          db.escribir('retazos', retazos, req.operario);
+        }
+      }
+      for (const m of tanda.miembros) {
+        const orden = db.obtener('ordenes', m.ordenId);
+        if (!orden?.taller?.corte?.programas?.[m.programaId]) continue;
+        const taller = orden.taller;
+        taller.corte.programas[m.programaId].consumoTanda = consumoTandaDeOrden(tanda, m.ordenId, m.programaId);
+        db.actualizar('ordenes', m.ordenId, { taller }, req.operario);
+      }
+      db.escribir('tandas', tandas, req.operario);
+      return tanda;
+    });
+    res.json(salida);
+  } catch (error) {
+    res.status(error.status || 400).json({ error: error.message });
+  }
+});
+
+/** Deshacer: sólo si no se confirmó chapa ni se clasificó ninguna pieza. */
+api.delete('/tandas/:id', (req, res) => {
+  try {
+    const salida = db.transaccion(() => {
+      const tandas = db.leer('tandas') || [];
+      const i = tandas.findIndex((t) => t.id === req.params.id && t.estado !== 'deshecha');
+      if (i < 0) {
+        const error = new Error('La tanda no existe.');
+        error.status = 404;
+        throw error;
+      }
+      const ordenes = db.lista('ordenes');
+      const ok = puedeDeshacerTanda(tandas[i], ordenes);
+      if (!ok.ok) {
+        const error = new Error(`No se puede deshacer: ${ok.motivo}.`);
+        error.status = 409;
+        throw error;
+      }
+      for (const m of tandas[i].miembros) {
+        const orden = db.obtener('ordenes', m.ordenId);
+        const ep = orden?.taller?.corte?.programas?.[m.programaId];
+        if (!ep) continue;
+        delete ep.tanda;
+        delete ep.consumoTanda;
+        db.actualizar('ordenes', m.ordenId, { taller: orden.taller }, req.operario);
+      }
+      // Queda en la lista como deshecha: la bitácora no pierde que existió
+      tandas[i] = { ...tandas[i], estado: 'deshecha', deshecha: new Date().toISOString() };
+      db.escribir('tandas', tandas, req.operario);
+      return { ok: true };
+    });
+    res.json(salida);
+  } catch (error) {
+    res.status(error.status || 400).json({ error: error.message });
+  }
+});
+
 api.post('/:recurso', (req, res, siguiente) => {
   const { recurso } = req.params;
   if (!COLECCIONES.includes(recurso)) return siguiente();
@@ -580,6 +725,9 @@ api.put('/ordenes/:id', (req, res, siguiente) => {
   const nuevoEstado = req.body?.estado;
   if (!nuevoEstado || nuevoEstado === actual.estado) {
     return res.json(db.actualizar('ordenes', id, req.body, req.operario));
+  }
+  if (nuevoEstado === 'cancelado' && tandaDeOrden(id)) {
+    return res.status(409).json({ error: `La OT se corta en la tanda ${tandaDeOrden(id).numero}: deshacé la tanda antes de cancelarla.` });
   }
   if (actual.estado === 'cancelado' && nuevoEstado !== 'cancelado') {
     return res.status(409).json({ error: 'Una orden cancelada no vuelve a producción. Creá una nueva OT.' });
@@ -664,6 +812,9 @@ api.delete('/ordenes/:id', (req, res, siguiente) => {
   const { id } = req.params;
   const actual = db.obtener('ordenes', id);
   if (!actual) return siguiente();
+  if (tandaDeOrden(id)) {
+    return res.status(409).json({ error: `La OT se corta en la tanda ${tandaDeOrden(id).numero}: deshacé la tanda antes de borrarla.` });
+  }
   const salida = db.transaccion(() => {
     const liberacion = liberarRetazos(db.leer('retazos') || [], id);
     if (liberacion.ok && liberacion.liberadas > 0) db.escribir('retazos', liberacion.retazos, req.operario);

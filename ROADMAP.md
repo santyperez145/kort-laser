@@ -462,6 +462,29 @@ De paso se arreglaron dos promesas falsas del anidado:
   4,65 mm en vez de 5. Ahora se aplana a 0,1 mm y esa flecha se suma a la
   media separación.
 
+### ✅ 1.17 Tandas: varias OT en la misma chapa
+
+`src/core/tandas.js`. Dos OT del mismo material, espesor, gas y chapa suelen
+dejar cada una su última chapa a medias. En Producción, "Juntar OT en la
+misma chapa" las propone, las anida juntas y sólo deja armar la tanda si
+ahorra chapa (medido en el test: 2 + 2 chapas → 3).
+
+- **El precio vendido no se toca.** Cada OT conserva su plan y su costo
+  previsto; el material real se reparte por el área de sus piezas en cada
+  chapa física confirmada (`consumoTanda` en la OT, que lee `costo-real.js`).
+- **Trazabilidad por OT.** Cada pieza de la tanda guarda de qué OT, programa,
+  chapa y posición viene; clasificarla escribe en esa OT.
+- **Sólo programas sin empezar**, del taller (ni material del cliente, ni
+  retazo reservado, ni línea común) y con la geometría congelada al guardar
+  el presupuesto (`programa.formas`). Una OT anterior no se reconstruye.
+- **El servidor no confía en la tanda que manda el navegador**: vuelve a
+  sacar la geometría de las OT y revalida conteo, posiciones, grano y choques.
+  Una OT en tanda no se borra ni se cancela, y su chapa se confirma en la
+  tanda. Deshacer sólo sin chapas confirmadas ni piezas clasificadas.
+
+Pendiente: la reposición sigue pidiendo la chapa de cada OT por separado
+(conservador: compra de más, nunca de menos).
+
 ### ✅ 1.2 Corte en línea común
 
 **Hecho el 2026-12-09.** El ítem tiene la opción *Cortar en línea común*,

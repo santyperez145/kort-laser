@@ -6514,6 +6514,144 @@ test('una OT vieja sin foto compara sólo horas y lo dice', () => {
 });
 
 /* ================================================================== */
+grupo('Tandas: varias OT en la misma chapa');
+
+const T = await import('../src/core/tandas.js');
+const PLACA_T = makeShape(rect(0, 0, 500, 400));
+function otDePrueba(id, items, extra = {}) {
+  const c = cotizarPresupuesto({ items }, CTX);
+  return { id, numero: id, estado: 'pendiente', cliente: { nombre: 'Cliente ' + id },
+    planProduccion: crearPlanProduccion(c, items, items.map((i) => i.shape)), ...extra };
+}
+const itemPlaca = (cantidad, extra = {}) => ({ nombre: 'Placa', shape: PLACA_T, materialId: 'acero-sae1010', espesor: 2, cantidad, ...extra });
+const OPTS_T = { separacion: DEFAULT_CONFIG.produccion.separacionPiezas, margen: DEFAULT_CONFIG.produccion.margenChapa };
+
+test('el plan congela la geometría con la que se anidó, y el grano', () => {
+  const o = otDePrueba('A', [itemPlaca(10, { laminado: 'x' })]);
+  const p = o.planProduccion.programas[0];
+  assert.deepEqual(p.formas.p, PLACA_T);
+  assert.deepEqual(p.giros.p, GIROS_LAMINADO.x);
+  // Sin geometría (OT vieja) el programa no se puede juntar y se dice por qué
+  const vieja = { ...o, planProduccion: { programas: [{ ...p, formas: undefined }] } };
+  assert.match(T.programaCombinable(vieja, vieja.planProduccion.programas[0]).motivo, /anterior/);
+});
+
+test('dos OT con la última chapa a medias se cortan en una chapa menos', () => {
+  // 8 placas por chapa: 10 + 10 son 2 + 2 chapas por separado y 3 juntas
+  const a = otDePrueba('A', [itemPlaca(10)]);
+  const b = otDePrueba('B', [itemPlaca(10)]);
+  const [g] = T.gruposCombinables([a, b]);
+  assert.equal(g.miembros.length, 2);
+  const r = T.armarTanda(g.miembros, [a, b], OPTS_T);
+  assert.equal(r.ok, true, r.motivo);
+  assert.equal(r.chapasAntes, 4);
+  assert.equal(r.chapasDespues, 3);
+  // Cada posición vendida aparece UNA vez, en su OT
+  const pos = r.tanda.layout.flatMap((c) => c.piezas.map((p) => `${p.ot.ordenId}:${p.ot.chapaIndice}:${p.ot.piezaIndice}`));
+  assert.equal(pos.length, 20);
+  assert.equal(new Set(pos).size, 20);
+  const v = T.validarTanda({ miembros: g.miembros, layout: r.tanda.layout }, [a, b], [], OPTS_T);
+  assert.equal(v.ok, true, v.motivo);
+  for (let ci = 0; ci < r.tanda.layout.length; ci++) {
+    cerca(Object.values(T.repartoDeChapa(r.tanda, ci)).reduce((x, y) => x + y, 0), 1, 1e-9);
+  }
+});
+
+test('el servidor no acepta una tanda tocada a mano', () => {
+  const a = otDePrueba('A', [itemPlaca(10)]);
+  const b = otDePrueba('B', [itemPlaca(10)]);
+  const [g] = T.gruposCombinables([a, b]);
+  const { tanda } = T.armarTanda(g.miembros, [a, b], OPTS_T);
+  const copia = JSON.parse(JSON.stringify(tanda.layout));
+  // Una pieza duplicada
+  copia[0].piezas.push({ ...copia[0].piezas[0] });
+  assert.equal(T.validarTanda({ miembros: g.miembros, layout: copia }, [a, b], [], OPTS_T).ok, false);
+  // Una pieza encimada sobre otra
+  const encimada = JSON.parse(JSON.stringify(tanda.layout));
+  const [p0, p1] = encimada[0].piezas;
+  p1.x = p0.x; p1.y = p0.y; p1.rot = p0.rot;
+  p1.poly = p0.poly.map((q) => [...q]);
+  assert.match(T.validarTanda({ miembros: g.miembros, layout: encimada }, [a, b], [], OPTS_T).motivo, /menos de/);
+  // Una pieza que falta
+  const falta = JSON.parse(JSON.stringify(tanda.layout));
+  falta[0].piezas.pop();
+  assert.match(T.validarTanda({ miembros: g.miembros, layout: falta }, [a, b], [], OPTS_T).motivo, /faltan/);
+});
+
+test('no se junta lo empezado, lo del cliente, lo de otro material ni lo que no ahorra', () => {
+  const base = otDePrueba('A', [itemPlaca(10)]);
+  const pid = base.planProduccion.programas[0].id;
+  const enCorte = { ...otDePrueba('B', [itemPlaca(10)]), estado: 'corte' };
+  const empezada = otDePrueba('C', [itemPlaca(10)], { taller: { corte: { programas: { [pid]: { piezas: { '0:0': { estado: 'retirada' } } } } } } });
+  const cliente = otDePrueba('D', [itemPlaca(10, { materialCliente: true })]);
+  const inox = otDePrueba('E', [itemPlaca(10, { materialId: 'inox-304' })]);
+  assert.deepEqual(T.gruposCombinables([base, enCorte, empezada, cliente, inox]), []);
+  assert.match(T.programaCombinable(empezada, empezada.planProduccion.programas[0]).motivo, /empezó/);
+  assert.match(T.programaCombinable(cliente, cliente.planProduccion.programas[0]).motivo, /cliente/);
+  // Dos OT que juntas usan las mismas chapas: no se arma
+  const x = otDePrueba('X', [itemPlaca(8)]);
+  const y = otDePrueba('Y', [itemPlaca(8)]);
+  const r = T.armarTanda(T.gruposCombinables([x, y])[0].miembros, [x, y], OPTS_T);
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /las mismas/);
+});
+
+test('en la tanda manda el grano de cada OT', () => {
+  const a = otDePrueba('A', [itemPlaca(14, { laminado: 'y' })]);
+  const b = otDePrueba('B', [itemPlaca(10)]);
+  const [g] = T.gruposCombinables([a, b]);
+  const r = T.armarTanda(g.miembros, [a, b], OPTS_T);
+  assert.equal(r.ok, true, r.motivo);
+  const deA = r.tanda.layout.flatMap((c) => c.piezas).filter((p) => p.ot.ordenId === 'A');
+  assert.equal(deA.length, 14);
+  assert.ok(deA.every((p) => giroPermitido(p.rot, GIROS_LAMINADO.y)));
+  assert.equal(T.validarTanda({ miembros: g.miembros, layout: r.tanda.layout }, [a, b], [], OPTS_T).ok, true);
+});
+
+test('el material de la tanda se reparte a cada OT por el área de sus piezas', () => {
+  const a = otDePrueba('A', [itemPlaca(10)]);
+  const b = otDePrueba('B', [itemPlaca(10)]);
+  const [g] = T.gruposCombinables([a, b]);
+  let { tanda } = T.armarTanda(g.miembros, [a, b], OPTS_T);
+  tanda = { ...tanda, id: 't1', numero: 'TC-1' };
+  const pid = a.planProduccion.programas[0].id;
+  // La OT ya no confirma su chapa: se confirma en la tanda
+  const enTanda = { ...a, taller: { corte: { programas: { [pid]: { tanda: { id: 't1', numero: 'TC-1' } } } } } };
+  assert.throws(() => aplicarEventoTaller(enTanda, { tipo: 'confirmar-chapa', programaId: pid, chapaIndice: 0, origen: 'chapa-nueva' }), /tanda TC-1/);
+  assert.throws(() => T.confirmarChapaTanda(tanda, { chapaIndice: 0, origen: 'cliente' }), /Origen/);
+
+  for (let ci = 0; ci < tanda.layout.length; ci++) {
+    tanda = T.confirmarChapaTanda(tanda, { chapaIndice: ci, origen: 'chapa-nueva', guardarRetazo: false });
+  }
+  // Repetir la misma confirmación no cambia nada; una distinta no se acepta
+  assert.deepEqual(T.confirmarChapaTanda(tanda, { chapaIndice: 0, origen: 'chapa-nueva', guardarRetazo: false }).taller.chapas, tanda.taller.chapas);
+  assert.throws(() => T.confirmarChapaTanda(tanda, { chapaIndice: 0, origen: 'retazo' }), /silencio/);
+
+  const acero = DEFAULT_MATERIALS.find((m) => m.id === 'acero-sae1010');
+  const kgChapa = (2440 * 1220 * 2 * acero.densidad) / 1e6;
+  let total = 0;
+  for (const o of [a, b]) {
+    const ct = T.consumoTandaDeOrden(tanda, o.id, pid);
+    const conTanda = { ...o, taller: { corte: { programas: { [pid]: { tanda: { id: 't1' }, consumoTanda: ct } } } } };
+    const [m] = materialConsumido(conTanda, DEFAULT_MATERIALS);
+    assert.equal(m.completo, true);
+    total += m.kgNetos;
+  }
+  // Las dos OT juntas pagan exactamente las 3 chapas físicas, no las 4 vendidas
+  cerca(total, 3 * kgChapa, 1e-6);
+});
+
+test('una tanda se deshace sólo si no pasó nada en el taller', () => {
+  const a = otDePrueba('A', [itemPlaca(10)]);
+  const b = otDePrueba('B', [itemPlaca(10)]);
+  const [g] = T.gruposCombinables([a, b]);
+  const { tanda } = T.armarTanda(g.miembros, [a, b], OPTS_T);
+  assert.equal(T.puedeDeshacerTanda(tanda, [a, b]).ok, true);
+  const conChapa = T.confirmarChapaTanda(tanda, { chapaIndice: 0, origen: 'chapa-nueva' });
+  assert.match(T.puedeDeshacerTanda(conChapa, [a, b]).motivo, /confirmadas/);
+});
+
+/* ================================================================== */
 grupo('Conexión con la máquina: actividad, cola y pasarela');
 
 async function testAsync(nombre, fn) {
