@@ -495,6 +495,14 @@ por ocupar la máquina, y el aviso es de error.
   30 % más corta que la pedida. Hay un test que verifica las cuatro esquinas
   contra el radio útil.
 
+- **La separación del nesting por forma real va en los CUATRO sentidos.**
+  `perfilar()` dilataba sólo las columnas: las piezas quedaban a 5 mm de
+  costado y apoyadas una sobre otra con luz cero (filas de placas de 200 mm
+  cada 200 mm). Prometía piezas que con la luz real no entran y el DXF las
+  mandaba pegadas. Ahora el perfil también se corre media separación arriba y
+  abajo, y `gapPx` va con `ceil`. Hay un test que mide la distancia real
+  entre contornos.
+
 - **El DXF de nesting ubica cada pieza con `colocacionDePieza()`**, que vive
   en `nesting.js` al lado del motor. Giraba 90° cualquier pieza con `rot`
   distinto de cero: las que el motor puso a 180° o 270° salían encimadas en

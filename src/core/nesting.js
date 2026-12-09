@@ -330,7 +330,7 @@ export function angulosMinimaArea(pts, cuantos = 2) {
  * más alto que ocupa. Es la representación que permite "apoyar" una pieza
  * sobre las que ya están colocadas.
  */
-function perfilar(pts, res, gapPx) {
+function perfilar(pts, res, gapPx, medioSepY = 0) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const [x, y] of pts) {
     if (x < minX) minX = x;
@@ -394,6 +394,19 @@ function perfilar(pts, res, gapPx) {
         bot[c] = 0;
         tp[c] = 0;
       }
+    }
+  }
+
+  /* ⚠️ La separación también va hacia ARRIBA y ABAJO. Sólo se dilataban las
+     columnas: dos piezas quedaban a la separación de costado pero apoyadas
+     una sobre otra con luz CERO. 40 placas de 300×200 salían en filas de
+     exactamente 200 mm. El nesting prometía piezas que con 5 mm de luz no
+     entran, y el DXF las mandaba pegadas: un corte común que nadie pidió,
+     con el calor de las dos piezas sumado. */
+  if (medioSepY > 0) {
+    for (let c = 0; c < colsFinal; c++) {
+      bot[c] -= medioSepY;
+      tp[c] += medioSepY;
     }
   }
 
@@ -559,7 +572,11 @@ function nestFormaReal(items, chapa, opts) {
   // Resolución del perfil: fina para piezas chicas, gruesa para chapas
   // grandes. 2 mm da buen encastre sin que el cálculo se note.
   const res = opts.resolucion ?? Math.max(1.5, Math.min(4, chapa.w / 900));
-  const gapPx = Math.max(1, Math.round(sep / 2 / res));
+  /* Media separación por pieza, hacia los costados (en columnas) Y hacia
+     arriba y abajo (en mm). Con `round` la de los costados podía quedar
+     corta (8 mm a 3,3 mm por columna daba 6,7); con `ceil` nunca es menos. */
+  const gapPx = Math.max(1, Math.ceil(sep / 2 / res - 1e-9));
+  const medioSepY = sep / 2;
 
   /**
    * Ángulos a probar. Los múltiplos de 90 son los que el taller acepta sin
@@ -613,7 +630,7 @@ function nestFormaReal(items, chapa, opts) {
 
     const rots = dedupRotaciones(angulos.map((g) => ({
       grados: g,
-      perfil: perfilar(rotarPoly(base, g), res, gapPx),
+      perfil: perfilar(rotarPoly(base, g), res, gapPx, medioSepY),
     })));
     catalogo.set(it.id, { rots, areaReal: it.areaReal });
   }

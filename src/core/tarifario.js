@@ -156,15 +156,24 @@ export function generarTarifario(ctx, opts = {}) {
       const areaPiezaM2 = (p.ladoMM * p.altoMM) / 1e6;
       // Cantidad que llena una chapa, para que el setup se reparta como en un
       // trabajo real y no distorsione el precio unitario.
-      const cantidad = Math.max(1, Math.floor((chapa.w * chapa.h * 0.78) / (p.ladoMM * p.altoMM)));
-
-      const r = cotizar(
+      let cantidad = Math.max(1, Math.floor((chapa.w * chapa.h * 0.78) / (p.ladoMM * p.altoMM)));
+      const cotizarCon = (n) => cotizar(
         {
           nombre: `Tarifario ${espesor} ${banda.id}`,
-          shape: p.shape, materialId: material.id, espesor, cantidad, gas, margen,
+          shape: p.shape, materialId: material.id, espesor, cantidad: n, gas, margen,
         },
         ctx
       );
+      let r = cotizarCon(cantidad);
+      /* El 78 % es una estimación: si con la separación real no entra en una
+         chapa, se baja a lo que el anidado efectivamente metió en la primera.
+         Sin esto el lote se desbordaba a una segunda chapa casi vacía y el
+         "aprovechamiento" del tarifario caía a la mitad por una cuenta, no
+         por la pieza. */
+      if (!r.error && r.nesting?.chapas > 1 && r.nesting.piezasPorChapa > 0) {
+        cantidad = r.nesting.piezasPorChapa;
+        r = cotizarCon(cantidad);
+      }
       if (r.error) {
         hayError = r.error;
         break;

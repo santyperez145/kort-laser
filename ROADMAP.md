@@ -309,14 +309,18 @@ la pieza en su rectángulo envolvente más chico** (envolvente convexa + teorema
 del rectángulo mínimo), y en vez de bajar la pieza a lo bruto puntúa la altura
 y el hueco que deja atrapado debajo, así se mete en las concavidades.
 
-| Pieza | Antes | Ahora |
+| Pieza | Sin girar | Girando |
 |---|---|---|
-| Triángulo 240×200 | 73 por chapa | **92** (+26 %) |
-| Escuadra 220×220 | 87 | **92** (+6 %) |
-| Perfil L, trapecio, disco, placa | — | igual |
+| Triángulo 240×200 | 84 por chapa | **88** (+5 %) |
+| Escuadra 220×220 | 86 | **88** (+2 %) |
 
-**+4,1 % de piezas por chapa y ningún caso peor**, porque el multi-arranque
-incluye siempre la variante conservadora: si girar no ayuda, gana la de antes.
+Ningún caso peor, porque el multi-arranque incluye siempre la variante
+conservadora: si girar no ayuda, gana la de antes.
+
+⚠️ **Remedido el 2026-12-09.** Las cifras anteriores (73 → 92 triángulos)
+estaban infladas: el motor de forma real dejaba la separación entre piezas
+sólo a los costados y las apilaba con luz CERO arriba y abajo. Corregido;
+con la luz real la ganancia de girar es más chica.
 
 ### ✅ 1.6 Diseñador gráfico de plegado
 
