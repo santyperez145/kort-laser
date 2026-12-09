@@ -712,7 +712,8 @@ api.get('/respaldo', (_req, res) => res.json(db.exportarTodo()));
 
 api.post('/respaldo', (req, res) => {
   const body = validar(esquemaRespaldo, req.body);
-  db.cache.clear();
+  // Acá había un `db.cache.clear()` sobre una caché que la base ya no tiene:
+  // tiraba un 500 y restaurar un respaldo desde Configuración no andaba nunca.
   db.importarTodo(body);
   res.json({ ok: true });
 });

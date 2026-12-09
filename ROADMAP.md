@@ -3,7 +3,12 @@
 Ordenado por **plata que mueve**, no por dificultad. Cada punto dice qué
 problema real resuelve y cuánto cuesta hacerlo.
 
-Estado: ✅ hecho · 🔜 siguiente · 📋 planeado · 💭 idea
+Estado: ✅ hecho · 🟡 parcial · 🔜 siguiente · 📋 planeado · 💭 idea
+
+> Conciliado con el código el 2026-12-09: cada ✅ tiene su módulo en
+> `src/core/` o su vista en `app/`, y lo que figuraba como pendiente pero ya
+> existe está marcado como tal. Si cambiás el estado de un punto, que sea
+> porque el código cambió.
 
 ---
 
@@ -330,7 +335,7 @@ de la forma después de cada paso. La interfaz distingue geometría verificada d
 colisión de herramental pendiente; para esta última faltan contornos reales de
 punzón, matriz, tope y bastidor.
 
-### ✅ 1.10 Optimización máxima al liberar el nesting
+### ✅ 1.11 Optimización máxima al liberar el nesting
 
 La vista previa permanece inmediata, pero al guardar un presupuesto se vuelve a
 anidar con más multi-arranques, criterios de compactación y giro fino de 7,5°.
@@ -341,7 +346,12 @@ Siguiente salto medible: línea común segura, estabilidad térmica y recorrido 
 No se mezclan con el encastre porque ahorrar milímetros de corte puede empeorar
 la descarga o levantar una pieza; se implementarán como capa validada aparte.
 
-### 📋 1.2 Corte en línea común
+### 🟡 1.2 Corte en línea común
+
+**Estado:** `src/core/linea-comun.js` detecta los bordes colineales del layout
+y el visor de nesting informa el ahorro. Falta lo que lo vuelve plata:
+descontarlo del precio y exportarlo en el DXF de máquina. Hasta entonces el
+presupuesto cobra el corte completo, que es el lado seguro.
 
 Dos piezas rectangulares pegadas comparten el corte del medio: se corta una vez
 en vez de dos. En un nesting de piezas rectangulares ahorra entre 15 % y 30 %
@@ -353,7 +363,9 @@ nesting conjunto para tener sentido.
 
 **Esfuerzo:** medio-alto.
 
-### 📋 1.3 Micro-uniones y puentes
+### ✅ 1.3 Micro-uniones y puentes
+
+**Hecho: ver 5.1.** Se deja el texto original como contexto.
 
 Las piezas chicas se caen a la parrilla y se pierden o se marcan. En la máquina
 se resuelve dejando micro-uniones de 0,3-0,5 mm sin cortar.
@@ -406,7 +418,10 @@ Dos decisiones que no se aflojan:
 Sólo mueve piezas de la ÚLTIMA chapa: es la única que se puede llegar a
 evitar, y tocar las demás sería reacomodar un anidado que ya está bien.
 
-### 📋 1.8 Anidar también los agujeros grandes
+### ✅ 1.8 Anidar también los agujeros grandes
+
+**Hecho dentro de 1.7** (`huecos.js`): es el mismo caso, una pieza chica en el
+disco que queda adentro de una brida.
 
 Una brida de Ø400 con agujero central de Ø250 deja adentro un disco de material
 que hoy se tira. Si el agujero es más grande que la pieza más chica del
@@ -622,7 +637,10 @@ directamente el programa de la máquina saltearía un paso, pero acopla el
 sistema a un control específico y el riesgo de un error es alto (choques,
 piezas arruinadas). **No hacerlo salvo que haya una razón fuerte.**
 
-### 💭 4.4 Acceso desde el celular en el taller
+### 💭 4.5 Acceso desde el celular en el taller
+
+Desde otra PC o una tablet ya se entra con la clave del taller (ver
+`src/server/acceso.js`). Lo que sigue siendo idea es la vista reducida.
 
 La interfaz es responsive pero está pensada para escritorio. Una vista reducida
 para el celular —ver la orden, marcar avance, sacar la foto del trabajo
@@ -672,6 +690,11 @@ Recién tiene sentido si pasa alguna de estas tres cosas:
 3. Hace falta responder legalmente por quién aprobó un presupuesto.
 
 Mientras sean Santiago y un operario en la misma máquina, no.
+
+**Actualización 2026-12:** lo que sí se hizo es una **clave del taller** para
+todo lo que no viene de la propia PC (`src/server/acceso.js`): la LAN no queda
+abierta, pero sigue sin haber usuarios. El operario de la barra superior es
+una firma para la bitácora, no una identidad.
 
 ---
 
@@ -858,25 +881,13 @@ los validadores determinísticos deciden si una geometría es cotizable/cortable
 
 ## Migración de la interfaz
 
-La interfaz pasó a React + Vite + Tailwind + Radix, con Recharts para los
-gráficos, Konva para el 2D y react-three-fiber para el 3D. El backend pasó a
-Express + Helmet + Zod. **`src/core/` no se tocó**: sigue siendo ESM sin
-dependencias y los 96 tests pasan igual.
+✅ **Terminada.** Todas las vistas están en React + Vite + Tailwind + Radix,
+con Recharts, Konva y react-three-fiber. `web/` y la excepción de CSP de
+`/legacy` ya se borraron. `src/core/` no se tocó en la migración: sigue siendo
+ESM sin dependencias.
 
-Se migró de a una vista para no quedarse con medio sistema andando. Las que
-faltan siguen funcionando embebidas desde `/legacy` (ver CLAUDE.md).
-
-| | Vista | Qué falta |
-|---|---|---|
-| ✅ | Panel | — |
-| ✅ | Cotizador | — |
-| ✅ | Materiales | Tabla, tablas de corte por gas, historial y actualización masiva |
-| 📋 | Costos | Tiene gráficos propios: pasarlos a Recharts |
-| 📋 | Presupuestos · Producción · Clientes | Listados; salen rápido y parecidos entre sí |
-| 📋 | Máquinas · Configuración | Formularios largos, poco riesgo |
-
-Al terminar: borrar `web/`, la excepción de CSP de `/legacy` en `server.js` y
-el prefijo `--k-` de las variables CSS, que existe sólo para convivir.
+Queda un resto: el prefijo `--k-` de las variables CSS existía sólo para
+convivir con la interfaz vieja y ya se puede simplificar.
 
 ---
 
@@ -885,7 +896,8 @@ el prefijo `--k-` de las variables CSS, que existe sólo para convivir.
 | | Qué | Riesgo |
 |---|---|---|
 | ✅ | ~~`cotizador.js` tiene 1.100 líneas y hace demasiado~~ | Partido en `app/src/vistas/cotizador/` |
-| 📋 | No hay tests de la interfaz, sólo del núcleo | Medio: una vista puede romperse sin que nadie se entere. Ahora que hay React conviene Vitest + Testing Library |
+| ✅ | ~~No hay tests de la interfaz, sólo del núcleo~~ | `tests/e2e.js` corre los flujos críticos en Chromium (no en jsdom: el cotizador dibuja en canvas) y `tests/api.js` el servidor. El primer pase encontró tres bugs: importar un DXF rectangular dejaba la app en negro, restaurar un respaldo daba 500 y las listas no se refrescaban al guardar |
+| 🟡 | Banco de casos reales | `tests/banco.js` está andando con 6 casos inventados. Faltan trabajos reales de KORT en `data/casos-reales/` para el criterio de cierre "20 trabajos con desvíos justificados" |
 | 📋 | El bundle son ~2,3 MB (620 kB gzip) en 4 trozos | Bajo: se sirve desde localhost, no por red |
 | ✅ | ~~Node 21.7 no es LTS y BLOQUEA el build~~ | Resuelto: la máquina está en **Node 24 LTS**. El build exige ≥ 22.12 porque Vite 8 va sobre rolldown; el núcleo y los tests corren en cualquier Node |
 | 💭 | El nesting por skyline no mete piezas en "cuevas" | Bajo: da del lado seguro, nunca promete un encastre falso |

@@ -19,7 +19,8 @@ npm install        # sólo la primera vez
 npm run build      # compila la interfaz a web-dist/  (hace falta tras tocar app/)
 npm start          # arranca en http://localhost:4321
 npm run dev        # servidor + Vite con recarga en vivo (front en :5173)
-npm test           # 466 verificaciones del núcleo (ejecutado 2026-12-09)
+npm test           # núcleo + API + banco de casos (cualquier Node, sin navegador)
+npm run test:e2e   # flujos de la interfaz en Chromium (necesita npm run build)
 ```
 
 En Windows, `INICIAR.bat` hace todo con doble clic: instala si falta, compila
@@ -52,7 +53,7 @@ código.
   deliberada. `app/` va con React, Tailwind, Radix, Recharts, Konva y
   react-three-fiber. `src/core/` —corte, plegado, nesting, DXF, PDF, precios—
   **no importa nada de fuera** y sigue así: es lo que hace que corra igual en
-  Node y en el navegador, y lo que permite que las 293 verificaciones corran sin
+  Node y en el navegador, y lo que permite que la suite del núcleo corra sin
   levantar un navegador.
 - **Nada de CDN: todo se sirve desde la máquina del taller**, que puede estar
   sin internet. Las dependencias se empaquetan en `web-dist/` y se sirven desde
@@ -71,13 +72,14 @@ app/          Interfaz nueva: React + Vite + Tailwind + Radix.
               app/src/componentes/ui/   kit propio estilo shadcn
               app/src/componentes/visores/  2D (Konva), 3D (r3f), nesting,
                                             sección de perfil plegado
-              app/src/vistas/           Panel, Cotizador, Plegado,
-                                        Tarifario y Materiales
-web/          Interfaz anterior. Ya no la usa ninguna vista: queda como
-              respaldo hasta borrarla junto con la excepción de CSP.
+              app/src/vistas/           una por ruta de App.jsx
 web-dist/     Salida de `npm run build`. No se commitea.
 server.js     Express + Helmet + Zod.
-tests/run.js  Suite completa. Un solo archivo, sin runner externo.
+tests/run.js  Núcleo. Un solo archivo, sin runner externo.
+tests/api.js  El servidor real sobre una base temporal, por HTTP.
+tests/banco.js  Trabajos completos desde el DXF contra una foto
+              (tests/casos/). Los reales van en data/casos-reales/.
+tests/e2e.js  La interfaz compilada en Chromium (Playwright).
 docs/PRECIOS.md  De dónde sale cada número, con nivel de confianza.
 ```
 
@@ -115,23 +117,21 @@ El servidor sólo persiste, sirve y valida la forma de lo que entra: **todo el
 cálculo pasa en el navegador**, para que el cotizador responda mientras se
 escribe. En un mostrador, esperar una vuelta de red por cada tecla se nota.
 
-### Las dos interfaces conviven, y el iframe no es pereza
+### Los tests: qué va en cada suite
 
-**Todas las vistas están en React.** No queda ninguna en iframe y se muestran **dentro de un
-iframe** apuntando a `/legacy`.
+- **Una cuenta** → `tests/run.js`. Sin servidor ni navegador.
+- **Algo que cruza el HTTP** (validación, transacción, idempotencia, acceso)
+  → `tests/api.js`. Levanta `server.js` con `KORT_DATA_DIR` temporal.
+- **Un trabajo entero** → `tests/banco.js`. Si un cambio QUERIDO mueve un
+  caso, `node tests/banco.js --actualizar` y el diff de `esperado.json` va en
+  el commit. La tolerancia es 0,01 % a propósito: con 0,5 % pasó sin aviso
+  una perforación de menos por letra en un cartel.
+- **Algo que sólo se ve en pantalla** → `tests/e2e.js`. Chromium real y no
+  jsdom, porque el cotizador dibuja en canvas. Falla ante cualquier error de
+  JS, de consola o 5xx aunque la vista "se vea bien".
 
-El aislamiento es el punto: `web/css/app.css` estiliza `button`, `input`,
-`table` y `main` **por selector de elemento**. Cargada en el mismo documento
-que la interfaz nueva, le cambia el aspecto a todos los componentes apenas se
-visita una de esas vistas. Por la misma razón las variables CSS nuevas van con
-prefijo `--k-`: las viejas usan `--fondo`, `--panel`, `--borde` y `--tinta`
-como hex y las nuevas como tripletas RGB, así que compartir nombre rompería el
-tema de una de las dos según cuál hoja cargue última.
-
-Para migrar una vista: escribirla en `app/src/vistas/`, cambiar su `<Route>` en
-`app/src/App.jsx` y marcarla `nuevo: true` en `RUTAS` de `Estructura.jsx`. No
-hay nada más que desarmar. Cuando no quede ninguna, se borran `web/`, la
-excepción de CSP del legado y el prefijo `--k-` deja de hacer falta.
+⚠️ **Los casos del repo son inventados y lo dicen.** El repo es público: un
+trabajo real (cliente, plano, precio cobrado) nunca va en `tests/casos/`.
 
 ### La OT no recalcula el trabajo vendido
 
@@ -176,7 +176,7 @@ con `POST /api/respaldo`. Ahora:
 
 ## Invariantes que no se pueden romper
 
-Estas cuatro cosas, si se rompen, hacen que el sistema cotice mal en silencio.
+Estas cosas, si se rompen, hacen que el sistema cotice mal en silencio.
 Son la razón de ser de varios tests.
 
 1. **`cuttingSpeed()` nunca extrapola por encima de `maxEspesor`.** Devuelve
@@ -403,12 +403,6 @@ por ocupar la máquina, y el aviso es de error.
   de referencia y borra el presupuesto que estabas armando. Se guarda en un
   `useRef` para qué presupuesto ya se inicializó.
 
-- **Las vistas del legado guardan por su cuenta y hay que avisarle a React.**
-  Viven en un iframe y la app tiene su propia copia de config/materiales/
-  máquinas —la carga una sola vez porque el cotizador la lee en cada tecla—.
-  Sin el `postMessage('kort-datos-cambiados')` de `web/js/api.js`, cambiabas un
-  precio y el cotizador seguía con el viejo: parecía que no se había guardado.
-
 - **Las rutas son con hash (`#/plegado`).** `HashRouter`, no `BrowserRouter`.
   Navegar a `/plegado` cae en el catch-all y muestra el Panel.
 
@@ -571,9 +565,6 @@ por ocupar la máquina, y el aviso es de error.
   pueda compilar módulos nativos.
 - **`node-sqlite3-wasm` es CommonJS**: se importa por defecto y se
   desestructura, no con `import { Database }`.
-- **three.js necesita el import map** de `web/index.html` (OrbitControls
-  importa `"three"` como especificador desnudo) **y** que se sirva también
-  `three.core.min.js`, porque el build minificado está partido en dos archivos.
 - **Las líneas de plegado viajan en `shape.pliegues`.** No pasarlas además por
   `opts.lineasPlegado` al generar el DXF o salen duplicadas y el CAM las corta
   dos veces.
@@ -590,8 +581,7 @@ por ocupar la máquina, y el aviso es de error.
 - **Vite 8 va sobre rolldown: `manualChunks` tiene que ser una función**, no un
   mapa. Con un objeto el build falla con `manualChunks is not a function`.
 - **La CSP no permite scripts inline en la aplicación nueva.** El arranque del
-  tema vive en `app/public/tema.js` por eso. `/legacy` sí los permite, acotado,
-  porque su `<script type="importmap">` no se puede sacar del HTML.
+  tema vive en `app/public/tema.js` por eso.
 - **La migración desde el formato viejo NO debe importar tablas técnicas.**
   `fusionarMateriales()` conserva precios y medidas del usuario pero descarta
   las `speeds` viejas. Sin eso, actualizar deja el motor de corte con datos
@@ -639,6 +629,18 @@ por ocupar la máquina, y el aviso es de error.
 - **La segmentación se confirma después de persistir todos los DXF.** Si falla
   cualquier guardado, el cotizador conserva la pieza original y no agrega
   segmentos parciales. Recién con el lote completo se reemplaza el ítem.
+
+- **Un componente montado evalúa su JSX aunque su diálogo esté cerrado.**
+  `SegmentarGrande` vive dentro del lienzo y calculaba el plan siempre; un
+  resultado sin `instrucciones` (pieza que ya entra en la mesa) tiraba un
+  `TypeError` y dejaba TODA la app en negro apenas se importaba un DXF
+  rectangular. Calcular sólo con el diálogo abierto, y que el núcleo devuelva
+  siempre la misma forma.
+
+- **Las listas tienen 30 s de caché (react-query).** Toda acción que crea o
+  cambia algo que otra vista lista tiene que invalidar esa clave
+  (`['presupuestos']`, `['ordenes']`). Si no, guardás y la lista dice "Todavía
+  no hay presupuestos": parece que no se guardó.
 
 - **Rechazar y abrir la no conformidad es una sola transacción.** Separarlas
   deja una pieza roja sin causa si se corta la red entre las dos llamadas. El
