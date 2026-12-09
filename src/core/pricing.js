@@ -32,7 +32,8 @@ import { nest } from './nesting.js';
 import { factorPara } from './calibracion.js';
 import { DEFAULT_GUILLOTINA, compararConLaser, tiempoGuillotina } from './guillotina.js';
 import { planificarMicroUniones } from './micro-uniones.js';
-import { candidatosRetazo } from './retazos.js';
+import { candidatosRetazo, esRetazoIrregular } from './retazos.js';
+import { anidarEnRetazo } from './nesting-retazo.js';
 import { contornoRectangular, detectarLineasComunes, ahorroDeCorte, SANGRIA_RESPALDO } from './linea-comun.js';
 import { sangria as sangriaMaquina } from './optica.js';
 import { revisarManual } from './nesting-manual.js';
@@ -379,9 +380,14 @@ export function cotizarItem(item, ctx, planItem = null) {
         espesor: t,
         w: bbox.w,
         h: bbox.h,
-        cantidad,
-      }, { margen: prod.margenChapa }).find((x) => x.id === item.retazoId)
+        // Basta UNA unidad libre para elegirlo: en un retazo entran varias
+        // piezas. Cuántas unidades hacen falta lo dice el anidado, abajo.
+        cantidad: 1,
+      }, { margen: prod.margenChapa, separacion: prod.separacionPiezas }).find((x) => x.id === item.retazoId)
     : null;
+  // Un retazo en L o con contorno se anida adentro de sus zonas útiles, nunca
+  // contra su caja: ver `nesting-retazo.js`.
+  const retazoIrregular = retazoElegido && esRetazoIrregular(retazoElegido) ? retazoElegido : null;
 
   /* --- Nesting --------------------------------------------------------- */
   const compartido = planItem?.compartido ? planItem : null;
@@ -391,6 +397,8 @@ export function cotizarItem(item, ctx, planItem = null) {
     margen: prod.margenChapa,
     formaReal: prod.nestingFormaReal !== false,
     calidad: prod.nestingCalidad || 'maxima',
+    // Del retazo no se pueden usar más unidades que las libres
+    ...(retazoElegido ? { maxChapas: retazoElegido.disponibles } : {}),
   };
   const cabe = entraEnChapa(bbox, chapa, prod.margenChapa);
 
@@ -413,6 +421,7 @@ export function cotizarItem(item, ctx, planItem = null) {
   if (pideLC) {
     if (compartido) motivoSinLC = 'el ítem comparte programa con otros';
     else if (!cabe) motivoSinLC = 'la pieza no entra en la chapa';
+    else if (retazoIrregular) motivoSinLC = 'el retazo es irregular';
     else if (cantidad < 2) motivoSinLC = 'hace falta más de una pieza para compartir un borde';
     else if (!formaLC.apta) motivoSinLC = `el contorno exterior no es un rectángulo de esquinas vivas (${formaLC.motivo})`;
   }
@@ -423,7 +432,7 @@ export function cotizarItem(item, ctx, planItem = null) {
   let largoCompartido = 0;
   const piezaNest = [{ id: 'p', nombre: item.nombre || 'Pieza', w: bbox.w, h: bbox.h, cantidad, shape }];
   if (!compartido && cabe && sangriaLC) {
-    const pegado = nest(piezaNest, chapa, { margen: prod.margenChapa, formaReal: false, separacion: sepLC });
+    const pegado = nest(piezaNest, chapa, { margen: prod.margenChapa, formaReal: false, separacion: sepLC, ...(retazoElegido ? { maxChapas: retazoElegido.disponibles } : {}) });
     if (pegado?.cantidadChapas && !pegado.noEntran?.length) {
       for (const c of pegado.chapas) largoCompartido += detectarLineasComunes(c, { separacion: sepLC }).largoCompartido;
     }
@@ -433,7 +442,21 @@ export function cotizarItem(item, ctx, planItem = null) {
     else motivoSinLC = 'el anidado no dejó bordes rectos compartidos';
   }
   if (!compartido && cabe && !nesting) {
-    nesting = nest(piezaNest, chapa, nestOpts);
+    nesting = retazoIrregular
+      ? anidarEnRetazo(piezaNest, retazoIrregular, nestOpts)
+      : nest(piezaNest, chapa, nestOpts);
+  }
+  /* Si el lote no entra entero en las unidades libres del retazo, el ítem no
+     sale de ese retazo: se cotiza con la chapa de siempre y se dice por qué.
+     Cotizar media tanda en el retazo y la otra media "en algún lado" sería
+     un consumo de material que nadie va a cortar así. */
+  if (retazoElegido && !compartido && (!nesting || nesting.noEntran?.length || nesting.piezasColocadas < cantidad)) {
+    const sinRetazo = cotizarItem({ ...item, retazoId: null }, ctx, planItem);
+    const libres = retazoElegido.disponibles;
+    return {
+      ...sinRetazo,
+      retazoDescartado: `el lote no entra en ${libres === 1 ? 'la unidad libre' : `las ${libres} unidades libres`} del retazo ${retazoElegido.w} × ${retazoElegido.h} mm`,
+    };
   }
   const usaLC = largoCompartido > 0 && !!nesting;
 
@@ -444,7 +467,7 @@ export function cotizarItem(item, ctx, planItem = null) {
      al automático y se dice por qué: un anidado a mano no puede convertirse
      en una chapa extra que nadie cobró. Ver `nesting-manual.js`. */
   let manualDescartado = null;
-  if (item.nestingManual && nesting && !compartido && !usaLC) {
+  if (item.nestingManual && nesting && !compartido && !usaLC && !retazoIrregular) {
     const rev = revisarManual(item.nestingManual, nesting, {
       shape, cantidad, chapa, separacion: prod.separacionPiezas, margen: prod.margenChapa,
     });
@@ -463,10 +486,10 @@ export function cotizarItem(item, ctx, planItem = null) {
     } else if (rev.motivo) {
       manualDescartado = rev.motivo;
     }
-  } else if (item.nestingManual && (compartido || usaLC)) {
+  } else if (item.nestingManual && (compartido || usaLC || retazoIrregular)) {
     manualDescartado = compartido
       ? 'el ítem comparte chapa con otros: el anidado es del grupo'
-      : 'el ítem va en línea común';
+      : retazoIrregular ? 'el retazo es irregular: se anida sólo en sus zonas útiles' : 'el ítem va en línea común';
   }
   const chapas = compartido ? compartido.chapas : nesting ? nesting.cantidadChapas : Math.ceil(cantidad);
   /* El motor rectangular cuenta como usada la caja entera de cada pieza,
@@ -847,6 +870,7 @@ export function cotizarItem(item, ctx, planItem = null) {
             layout: nesting.chapas,
             // El DXF de máquina y la OT necesitan saber que va pegado
             lineaComun: usaLC ? { separacion: sepLC } : null,
+            retazoIrregular: !!retazoIrregular,
             editado: nesting.editado === true,
             origenManual: nesting.origenManual || null,
             manualDescartado,
@@ -857,6 +881,9 @@ export function cotizarItem(item, ctx, planItem = null) {
       w: retazoElegido.w,
       h: retazoElegido.h,
       rotacion: retazoElegido.rotacion,
+      irregular: !!retazoIrregular,
+      // Unidades físicas que consume: las chapas del anidado, no las piezas
+      unidades: nesting?.cantidadChapas || 1,
     } : null,
     corte,
     plegado,

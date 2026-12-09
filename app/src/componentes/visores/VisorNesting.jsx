@@ -107,9 +107,17 @@ export function VisorNesting({
           <Rect
             x={ox} y={oy}
             width={layout.w * esc} height={layout.h * esc}
-            fill={col.chapa} stroke={col.borde} strokeWidth={1.5}
+            fill={layout.contorno ? undefined : col.chapa} stroke={col.borde}
+            strokeWidth={layout.contorno ? 0.75 : 1.5} dash={layout.contorno ? [4, 4] : undefined}
             cornerRadius={2}
           />
+          {/* Retazo irregular: el material es el contorno, la caja es sólo referencia */}
+          {layout.contorno ? (
+            <Line
+              points={layout.contorno.flatMap(([x, y]) => [X(x), Y(y)])} closed
+              fill={col.chapa} stroke={col.borde} strokeWidth={1.5}
+            />
+          ) : null}
 
           {/* Las piezas anidadas */}
           {layout.piezas.map((p, i) => {

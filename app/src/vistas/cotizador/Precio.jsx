@@ -111,8 +111,9 @@ export function Precio() {
       espesor: item.espesor,
       w: r.geometria?.ancho,
       h: r.geometria?.alto,
-      cantidad: item.cantidad,
-    }, { margen: config?.produccion?.margenChapa || 10 });
+      // Con una unidad libre ya se puede probar: en un retazo entran varias piezas
+      cantidad: 1,
+    }, { margen: config?.produccion?.margenChapa || 10, separacion: config?.produccion?.separacionPiezas ?? 5 });
   }, [r, item, retazos, config]);
 
   return (
@@ -276,14 +277,17 @@ export function Precio() {
             </p>
             {item.retazoId && r.retazo ? (
               <div className="flex items-center justify-between gap-2 rounded-lg border border-chapa-500/30 bg-chapa-500/8 px-3 py-2 text-[12px]">
-                <span><strong>Seleccionado:</strong> {r.retazo.w} × {r.retazo.h} mm{r.retazo.rotacion ? ' · gira 90°' : ''}</span>
+                <span><strong>Seleccionado:</strong> {r.retazo.w} × {r.retazo.h} mm{r.retazo.irregular ? ' (irregular)' : ''} · usa {r.retazo.unidades} unidad{r.retazo.unidades === 1 ? '' : 'es'}</span>
                 <Boton tam="sm" tono="fantasma" onClick={() => actualizarItem(sel, { retazoId: null })}>Quitar selección</Boton>
               </div>
+            ) : null}
+            {item.retazoId && r.retazoDescartado ? (
+              <Aviso nivel="aviso">No se usa el retazo: {r.retazoDescartado}. Se cotiza con la chapa de siempre.</Aviso>
             ) : null}
             {sugerenciasRetazo.slice(0, 3).map((c) => (
               <div key={c.id} className="flex items-center justify-between gap-2 rounded-lg border border-borde bg-panel-alto px-3 py-2">
                 <div className="min-w-0 text-[11.5px]">
-                  <div className="font-semibold">{c.w} × {c.h} mm · {c.ubicacion || 'sin ubicación'}</div>
+                  <div className="font-semibold">{c.w} × {c.h} mm{c.irregular ? ' · irregular' : ''} · {c.ubicacion || 'sin ubicación'}</div>
                   <div className="text-tenue">{c.espesor} mm · aprovecha {num(c.aprovechamiento * 100, 0)} % · {c.cantidad} unidad{c.cantidad === 1 ? '' : 'es'}</div>
                 </div>
                 <Boton tam="sm" tono={item.retazoId === c.id ? 'verde' : 'neutro'} onClick={() => actualizarItem(sel, { retazoId: c.id })}>

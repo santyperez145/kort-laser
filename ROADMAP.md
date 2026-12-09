@@ -393,8 +393,30 @@ layouts distintos según la PC).
   escuadra 94 → 97. En lotes de una chapa la ganancia suele ser retazo: 12
   trapecios en 1500×1000 bajan la última de 556 a 475 mm.
 
-Sigue: retazos irregulares con contorno (paso 3) y colocación por NFP para
-piezas cóncavas (paso 4).
+Sigue: colocación por NFP para piezas cóncavas (paso 4).
+
+### ✅ 1.14 Retazos irregulares (segunda generación, paso 3)
+
+Lo que sobra de una chapa casi nunca es un rectángulo. En Stock un retazo se
+carga **en L** (rectángulo al que le falta una esquina: se mide con un metro)
+o con su `contorno` completo.
+
+- **Se anida sólo donde hay material.** `nesting-retazo.js` busca hasta tres
+  rectángulos inscriptos en el contorno (`huecos.js` →
+  `rectangulosInscriptos`), a margen del borde y a separación entre sí, y
+  anida adentro de cada uno con el motor de siempre. Una L de 1000×800 sin la
+  esquina de 600×500 da las dos alas, no sólo la mayor.
+- **El área es la del contorno**, no la de la caja: peso, valor y superficie
+  del stock dejan de contar el faltante.
+- **Se reservan las unidades que usa el anidado, no una por pieza.** Antes,
+  4 placas desde un retazo reservaban 4 retazos. El cotizador guarda
+  `_retazoUnidades`; los presupuestos viejos siguen reservando una por pieza.
+- Si el lote no entra en las unidades libres, el ítem se cotiza con la chapa
+  de siempre y lo dice (`retazoDescartado`).
+- La OT, el DXF y el visor dibujan el contorno real. Lo que vuelve al stock
+  de una L es el mayor rectángulo intacto ADENTRO del material.
+- Un retazo irregular no se edita a mano ni pasa por "Buscar mejor": el
+  validador manual mide contra un rectángulo.
 
 ### ✅ 1.2 Corte en línea común
 

@@ -329,6 +329,24 @@ try {
     assert.ok(!ret || ret.cantidad === 0, `quedaron ${ret?.cantidad} unidades en stock`);
   });
 
+  await test('se reservan las unidades que usa el anidado, no una por pieza', async () => {
+    const id = 'ret-api-L';
+    const actuales = (await pedir('GET', '/retazos')).body;
+    const r = await pedir('PUT', '/retazos', [...actuales, { id, materialId: 'acero-sae1010', espesor: 3, w: 1000, h: 800, cantidad: 3, recorte: { w: 600, h: 500, esquina: 'sup-der' } }]);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const cuerpo = presupuestoDePrueba({ retazoId: id });
+    cuerpo.items[0]._retazoUnidades = 1; // 4 placas en una sola unidad de la L
+    const p = (await pedir('POST', '/presupuestos', cuerpo)).body;
+    const a = await pedir('POST', '/ordenes/aprobar', { presupuestoId: p.id });
+    assert.equal(a.status, 201, JSON.stringify(a.body));
+    assert.equal(a.body.reservadas, 1);
+    const ret = (await pedir('GET', '/retazos')).body.find((x) => x.id === id);
+    assert.deepEqual(ret.recorte, { w: 600, h: 500, esquina: 'sup-der' }, 'la forma se guarda');
+    // La forma de un retazo reservado tampoco se cambia desde Stock
+    const todos = (await pedir('GET', '/retazos')).body.map((x) => (x.id === id ? { ...x, recorte: null } : x));
+    assert.equal((await pedir('PUT', '/retazos', todos)).status, 409);
+  });
+
   /* ================================================================== */
   grupo('Archivos generados');
 

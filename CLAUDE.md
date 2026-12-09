@@ -523,6 +523,11 @@ por ocupar la máquina, y el aviso es de error.
   supera en el puntaje completo, devuelve exactamente lo de `nest()`. No
   cambiar eso por un límite de tiempo.
 
+- **Un retazo irregular se anida en rectángulos INSCRIPTOS, nunca contra su
+  caja.** `retazo.recorte` (L) o `retazo.contorno`; `w`/`h` son sólo la caja.
+  Toda cuenta de área va por `areaRetazoMM2()`. Y un retazo aloja VARIAS
+  piezas: se reservan `_retazoUnidades` (chapas del anidado), no `cantidad`.
+
 - **La separación del nesting por forma real va en los CUATRO sentidos.**
   `perfilar()` dilataba sólo las columnas: las piezas quedaban a 5 mm de
   costado y apoyadas una sobre otra con luz cero (filas de placas de 200 mm

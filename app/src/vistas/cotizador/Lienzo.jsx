@@ -205,7 +205,7 @@ export function Lienzo() {
   useEffect(() => {
     if (chapaVista >= totalChapasVista) setChapaVista(0);
   }, [chapaVista, totalChapasVista]);
-  const puedeEditar = Boolean(r?.nesting?.layout?.length && !r.nesting.lineaComun && resuelto?.shape &&
+  const puedeEditar = Boolean(r?.nesting?.layout?.length && !r.nesting.lineaComun && !r.nesting.retazoIrregular && resuelto?.shape &&
     (!r.nesting.compartido || r.nesting.miembros?.length));
   // Un ítem solo guarda su layout en el ítem; una chapa compartida, en el
   // presupuesto, porque es de todos los ítems que la comparten.

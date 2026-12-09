@@ -59,6 +59,10 @@ import { costoConsumiblesHora, estadoConsumiblesPorHoras, revisarConsumiblesHora
 import {
   asignacionesRetazoDeItems,
   candidatosRetazo,
+  contornoDeRetazo,
+  zonasDeRetazo,
+  areaRetazoMM2,
+  normalizarRetazo,
   consumirRetazo,
   consumirRetazos,
   liberarRetazos,
@@ -2895,6 +2899,139 @@ test('cancelar libera y entrar en corte consume la reserva', () => {
   assert.equal(consumida.consumidas, 1);
   assert.equal(consumida.retazos[0].cantidad, 1);
   assert.equal(unidadesDisponibles(consumida.retazos[0]), 1);
+});
+
+/* ================================================================== */
+grupo('Retazos irregulares');
+
+const { anidarEnRetazo } = await import('../src/core/nesting-retazo.js');
+// Una L: 1000×800 al que le falta la esquina de arriba a la derecha (600×500)
+const RET_L = { id: 'L1', materialId: 'acero-sae1010', espesor: 3, w: 1000, h: 800, cantidad: 1, recorte: { w: 600, h: 500, esquina: 'sup-der' } };
+const caja = (z) => [[z.x, z.y], [z.x + z.w, z.y], [z.x + z.w, z.y + z.h], [z.x, z.y + z.h]];
+const dentroPoly = ([px, py], poly) => {
+  let d = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) d = !d;
+  }
+  return d;
+};
+
+test('una L mide su área real, no la de su caja', () => {
+  assert.equal(areaRetazoMM2(RET_L), 1000 * 800 - 600 * 500);
+  cerca(superficieRetazoM2(RET_L), 0.5, 1e-9);
+  // Las cuatro esquinas dan la misma área y la caja no cambia
+  for (const esquina of ['sup-der', 'sup-izq', 'inf-der', 'inf-izq']) {
+    const c = contornoDeRetazo({ ...RET_L, recorte: { ...RET_L.recorte, esquina } });
+    assert.equal(c.length, 6);
+    assert.equal(Math.max(...c.map((p) => p[0])), 1000);
+    assert.equal(Math.max(...c.map((p) => p[1])), 800);
+    assert.equal(areaRetazoMM2({ ...RET_L, recorte: { ...RET_L.recorte, esquina } }), 500000);
+  }
+  // Un faltante que se come un lado entero no es una L: queda rectangular
+  assert.equal(contornoDeRetazo({ ...RET_L, recorte: { w: 1000, h: 500 } }), null);
+});
+
+test('un contorno cargado se lleva al origen y define la caja', () => {
+  const r = normalizarRetazo({ id: 'c', materialId: 'acero-sae1010', espesor: 3, w: 1, h: 1, contorno: [[100, 50], [700, 50], [400, 450]] });
+  assert.equal(r.w, 600);
+  assert.equal(r.h, 400);
+  assert.deepEqual(r.contorno[0], [0, 0]);
+  assert.equal(areaRetazoMM2(r), 600 * 400 / 2);
+});
+
+test('las zonas útiles quedan adentro, a margen del borde y separadas entre sí', () => {
+  const zonas = zonasDeRetazo(RET_L, { margen: 10, separacion: 5 });
+  assert.ok(zonas.length >= 2, 'una L tiene que dar las dos alas');
+  const c = contornoDeRetazo(RET_L);
+  for (const z of zonas) {
+    assert.ok(dentroPoly([z.x + z.w / 2, z.y + z.h / 2], c));
+    assert.ok(distanciaPolys(caja(z), c) >= 10 - 1e-6, `zona a ${distanciaPolys(caja(z), c)} mm del borde`);
+  }
+  for (let a = 0; a < zonas.length; a++) {
+    for (let b = a + 1; b < zonas.length; b++) assert.ok(distanciaPolys(caja(zonas[a]), caja(zonas[b])) >= 5 - 1e-6);
+  }
+  // Más área útil que el mayor rectángulo solo
+  const total = zonas.reduce((a, z) => a + z.w * z.h, 0);
+  assert.ok(total > zonas[0].w * zonas[0].h * 1.4);
+});
+
+test('no se ofrece una L para una pieza que sólo entraría en su caja', () => {
+  // 700×400 entra en la caja de 1000×800 pero en ninguna de las alas
+  assert.equal(candidatosRetazo([RET_L], { materialId: 'acero-sae1010', espesor: 3, w: 700, h: 400 }, { margen: 10 }).length, 0);
+  const ok = candidatosRetazo([RET_L], { materialId: 'acero-sae1010', espesor: 3, w: 300, h: 200 }, { margen: 10 });
+  assert.equal(ok.length, 1);
+  assert.equal(ok[0].irregular, true);
+});
+
+test('anidar en una L nunca pone piezas en el faltante', () => {
+  const placa = makeShape(rect(0, 0, 150, 100));
+  const r = anidarEnRetazo([{ id: 'p', nombre: 'p', w: 150, h: 100, cantidad: 60, shape: placa }], normalizarRetazo(RET_L), { margen: 10, separacion: 5 });
+  const c = contornoDeRetazo(RET_L);
+  assert.ok(r.chapas[0].piezas.length >= 20);
+  for (const ch of r.chapas) {
+    assert.deepEqual(ch.contorno, c);
+    // La huella exacta (la misma que usa el editor a mano), no w/h: en el
+    // motor de forma real w/h ya vienen girados
+    const cajas = ch.piezas.map((p) => {
+      const k = huella(p, placa).caja;
+      return caja({ x: k.minX, y: k.minY, w: k.maxX - k.minX, h: k.maxY - k.minY });
+    });
+    for (const q of cajas) {
+      assert.ok(q.every((v) => dentroPoly(v, c)), 'pieza fuera del material');
+      assert.ok(distanciaPolys(q, c) >= 10 - 1e-6, 'pieza más cerca del borde que el margen');
+    }
+    for (let a = 0; a < cajas.length; a++) {
+      for (let b = a + 1; b < cajas.length; b++) assert.ok(distanciaPolys(cajas[a], cajas[b]) >= 5 - 0.01);
+    }
+  }
+});
+
+test('cotizar desde una L: varias piezas por unidad y se reserva lo que usa el anidado', () => {
+  const ctxL = { ...CTX, retazos: [RET_L] };
+  const shape = makeShape(rect(0, 0, 150, 100));
+  const r = cotizarItem({ nombre: 'Placa', shape, materialId: 'acero-sae1010', espesor: 3, cantidad: 12, retazoId: 'L1' }, ctxL);
+  assert.equal(r.retazo.id, 'L1');
+  assert.equal(r.retazo.irregular, true);
+  assert.equal(r.retazo.unidades, 1, '12 placas chicas salen de UNA unidad');
+  assert.equal(r.costos.modoMaterial, 'Retazo del stock');
+  assert.ok(r.nesting.retazoIrregular);
+  assert.ok(r.nesting.layout[0].contorno);
+  assert.deepEqual(asignacionesRetazoDeItems([{ retazoId: 'L1', cantidad: 12, _retazoUnidades: r.retazo.unidades }]), [{ retazoId: 'L1', cantidad: 1 }]);
+  // Sin el dato (presupuesto viejo) se reserva una por pieza, que es lo seguro
+  assert.deepEqual(asignacionesRetazoDeItems([{ retazoId: 'L1', cantidad: 3 }]), [{ retazoId: 'L1', cantidad: 3 }]);
+});
+
+test('si el lote no entra en el retazo se cotiza con la chapa de siempre y se dice', () => {
+  const ctxL = { ...CTX, retazos: [RET_L] };
+  const shape = makeShape(rect(0, 0, 150, 100));
+  const r = cotizarItem({ nombre: 'Placa', shape, materialId: 'acero-sae1010', espesor: 3, cantidad: 200, retazoId: 'L1' }, ctxL);
+  assert.equal(r.retazo, null);
+  assert.match(r.retazoDescartado, /no entra/);
+  assert.notEqual(r.costos.modoMaterial, 'Retazo del stock');
+  const normal = cotizarItem({ nombre: 'Placa', shape, materialId: 'acero-sae1010', espesor: 3, cantidad: 200 }, CTX);
+  assert.equal(r.precio.neto, normal.precio.neto);
+  // Un retazo descartado no reserva nada
+  assert.deepEqual(asignacionesRetazoDeItems([{ retazoId: 'L1', cantidad: 200, _retazoUnidades: 0 }]), []);
+});
+
+test('lo que vuelve al stock de una L es un rectángulo adentro del material', () => {
+  const c = contornoDeRetazo(RET_L);
+  const programa = { layout: [{ w: 1000, h: 800, contorno: c, alturaOcupada: 150, piezas: [] }] };
+  const r = retazoSeguroDePrograma(programa, 0, {}, { separacion: 5 });
+  assert.equal(r.util, true);
+  // Encima de 155 mm, el ala izquierda (400 de ancho) llega hasta 800; el
+  // ancho completo sólo hasta 300. El mayor es 1000 × 145 o 400 × 645.
+  assert.ok(r.w <= 400 + 1e-6 || r.h <= 145 + 1e-6, `franja ${r.w}×${r.h} se sale de la L`);
+  assert.ok(r.w * r.h > 0.2e6);
+});
+
+test('el DXF de la chapa dibuja el contorno del retazo, no su caja', () => {
+  const placa = makeShape(rect(0, 0, 150, 100));
+  const n = anidarEnRetazo([{ id: 'p', nombre: 'p', w: 150, h: 100, cantidad: 4, shape: placa }], normalizarRetazo(RET_L), { margen: 10, separacion: 5 });
+  const dxf = generarDXFNesting(n.chapas[0], [{ id: 'p', shape: placa }]);
+  const aux = dxf.split(/\r?\n/).filter((l, i, a) => l.trim() === 'AUXILIAR' && a[i - 2]?.trim() === 'LINE').length;
+  assert.equal(aux, 6, 'una L son seis lados');
 });
 
 /* ================================================================== */

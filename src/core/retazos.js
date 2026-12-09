@@ -5,7 +5,18 @@
  * propios. El modulo solo calcula y ordena candidatos; decidir si una pieza
  * entra de verdad sigue siendo responsabilidad del nesting, que conoce la
  * geometria completa y las separaciones del programa.
+ *
+ * Un retazo puede ser IRREGULAR: lo que queda de una chapa casi nunca es un
+ * rectangulo. Se carga de dos maneras:
+ *  - `recorte: {w, h, esquina}`: un rectangulo al que le falta una esquina
+ *    (la L tipica que deja un programa). Es lo que se mide con un metro.
+ *  - `contorno: [[x, y], ...]`: el poligono entero, en mm, con origen en la
+ *    esquina inferior izquierda de su caja (por ejemplo, leido de un DXF).
+ * `w` y `h` siguen siendo la caja. Ninguna cuenta de area usa la caja de un
+ * retazo irregular: con la caja, una L de media chapa valia una chapa entera.
  */
+
+import { rectangulosInscriptos } from './huecos.js';
 
 const n = (valor, defecto = 0) => {
   const numero = Number(valor);
@@ -25,14 +36,50 @@ function normalizarReserva(reserva = {}) {
   };
 }
 
+export const ESQUINAS_RECORTE = ['sup-der', 'sup-izq', 'inf-der', 'inf-izq'];
+
+function normalizarRecorte(recorte, w, h) {
+  if (!recorte || typeof recorte !== 'object') return null;
+  const rw = positivo(recorte.w);
+  const rh = positivo(recorte.h);
+  const esquina = ESQUINAS_RECORTE.includes(recorte.esquina) ? recorte.esquina : 'sup-der';
+  // Un recorte que se come todo un lado no deja una L: deja otro rectangulo
+  if (!(rw > 0) || !(rh > 0) || rw >= w || rh >= h) return null;
+  return { w: rw, h: rh, esquina };
+}
+
+/** Area con signo por la formula del cordon de zapatos. */
+function areaPoligono(pts) {
+  let a = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) a += (pts[j][0] + pts[i][0]) * (pts[j][1] - pts[i][1]);
+  return a / 2;
+}
+
+function normalizarContorno(contorno) {
+  if (!Array.isArray(contorno) || contorno.length < 3) return null;
+  const pts = contorno.map((p) => [Number(p?.[0]), Number(p?.[1])]);
+  if (pts.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y))) return null;
+  const minX = Math.min(...pts.map((p) => p[0]));
+  const minY = Math.min(...pts.map((p) => p[1]));
+  const llevado = pts.map(([x, y]) => [x - minX, y - minY]);
+  return Math.abs(areaPoligono(llevado)) > 1 ? llevado : null;
+}
+
 export function normalizarRetazo(retazo = {}) {
   const estado = ESTADOS_RETAZO.includes(retazo.estado) ? retazo.estado : 'disponible';
+  const contorno = normalizarContorno(retazo.contorno);
+  // Con contorno la caja sale del contorno: dos medidas que no coinciden
+  // serian dos retazos distintos en el mismo registro.
+  const w = contorno ? Math.max(...contorno.map((p) => p[0])) : positivo(retazo.w ?? retazo.ancho);
+  const h = contorno ? Math.max(...contorno.map((p) => p[1])) : positivo(retazo.h ?? retazo.alto);
   return {
     id: String(retazo.id || ''),
     materialId: String(retazo.materialId || retazo.material_id || ''),
     espesor: positivo(retazo.espesor),
-    w: positivo(retazo.w ?? retazo.ancho),
-    h: positivo(retazo.h ?? retazo.alto),
+    w,
+    h,
+    recorte: contorno ? null : normalizarRecorte(retazo.recorte, w, h),
+    contorno,
     cantidad: Math.max(0, Math.round(n(retazo.cantidad, 1))),
     estado,
     ubicacion: String(retazo.ubicacion || '').trim(),
@@ -62,14 +109,67 @@ export function unidadesDisponibles(retazo, excluirOrdenId = '') {
   return Math.max(0, r.cantidad - cantidadReservada(r, excluirOrdenId));
 }
 
+/**
+ * El contorno real del retazo en mm, o `null` si es un rectangulo comun.
+ * Sentido antihorario, origen en la esquina inferior izquierda de la caja.
+ */
+export function contornoDeRetazo(retazo) {
+  const r = normalizarRetazo(retazo);
+  if (r.contorno) return r.contorno;
+  if (!r.recorte) return null;
+  const { w, h } = r;
+  const { w: a, h: b, esquina } = r.recorte;
+  switch (esquina) {
+    case 'sup-izq': return [[0, 0], [w, 0], [w, h], [a, h], [a, h - b], [0, h - b]];
+    case 'inf-der': return [[0, 0], [w - a, 0], [w - a, b], [w, b], [w, h], [0, h]];
+    case 'inf-izq': return [[a, 0], [w, 0], [w, h], [0, h], [0, b], [a, b]];
+    default: return [[0, 0], [w, 0], [w, h - b], [w - a, h - b], [w - a, h], [0, h]];
+  }
+}
+
+export const esRetazoIrregular = (retazo) => !!contornoDeRetazo(retazo);
+
+/** Area de UNA unidad en mm²: la del contorno si lo tiene, si no la caja. */
+export function areaRetazoMM2(retazo) {
+  const r = normalizarRetazo(retazo);
+  const c = contornoDeRetazo(r);
+  return c ? Math.abs(areaPoligono(c)) : r.w * r.h;
+}
+
+const cacheZonas = new Map();
+/**
+ * Los rectangulos donde se puede anidar dentro de un retazo irregular, ya a
+ * `margen` del borde y a `separacion` entre si. Igual que en los agujeros de
+ * una pieza: se anida adentro de rectangulos INSCRIPTOS, nunca contra el
+ * contorno, para no prometer un encaje que no existe.
+ */
+export function zonasDeRetazo(retazo, { margen = 10, separacion = 5, max = 3 } = {}) {
+  const c = contornoDeRetazo(retazo);
+  const r = normalizarRetazo(retazo);
+  if (!c) {
+    const w = r.w - 2 * margen;
+    const h = r.h - 2 * margen;
+    return w > 0 && h > 0 ? [{ x: margen, y: margen, w, h }] : [];
+  }
+  const clave = JSON.stringify([c, margen, separacion, max]);
+  if (!cacheZonas.has(clave)) {
+    // Resolucion de 2 mm hasta 1,2 m de lado; mas grande, una grilla de ~600
+    // celdas por lado. Redondea siempre hacia adentro.
+    const res = Math.max(2, Math.ceil(Math.max(r.w, r.h) / 600));
+    if (cacheZonas.size > 200) cacheZonas.clear();
+    cacheZonas.set(clave, rectangulosInscriptos(c, { margen, separacion, res, max }));
+  }
+  return cacheZonas.get(clave).map((z) => ({ ...z }));
+}
+
 export function superficieRetazoM2(retazo) {
   const r = normalizarRetazo(retazo);
-  return (r.w * r.h * r.cantidad) / 1e6;
+  return (areaRetazoMM2(r) * r.cantidad) / 1e6;
 }
 
 export function pesoRetazoKg(retazo, material) {
   const r = normalizarRetazo(retazo);
-  return (r.w * r.h * r.espesor * n(material?.densidad)) / 1e6 * r.cantidad;
+  return (areaRetazoMM2(r) * r.espesor * n(material?.densidad)) / 1e6 * r.cantidad;
 }
 
 export function valorRetazo(retazo, material) {
@@ -116,7 +216,7 @@ export function resumenStockRetazos(retazos = [], materiales = []) {
     if (r.estado === 'descartado') g.descartadas += r.cantidad;
     if (r.estado !== 'descartado') {
       g.superficieM2 += superficieRetazoM2(r);
-      g.superficieDisponibleM2 += (r.w * r.h * disponibles) / 1e6;
+      g.superficieDisponibleM2 += (areaRetazoMM2(r) * disponibles) / 1e6;
       g.pesoKg += pesoRetazoKg(r, material);
       g.valor += valorRetazo(r, material);
     }
@@ -150,13 +250,20 @@ export function candidatosRetazo(retazos = [], requisito = {}, opciones = {}) {
     .filter((r) => unidadesDisponibles(r) >= cantidad)
     .filter((r) => r.materialId === materialId && Math.abs(r.espesor - espesor) <= tolerancia)
     .map((r) => {
-      const orientacion = orientacionQueEntra(w + margen * 2, h + margen * 2, r.w, r.h);
+      // En un retazo irregular la pieza tiene que entrar en alguna de sus
+      // zonas utiles (que ya estan a `margen` del borde), no en la caja.
+      const irregular = esRetazoIrregular(r);
+      const orientacion = irregular
+        ? zonasDeRetazo(r, { margen, separacion: positivo(opciones.separacion, 5) })
+          .map((z) => orientacionQueEntra(w, h, z.w, z.h)).find(Boolean)
+        : orientacionQueEntra(w + margen * 2, h + margen * 2, r.w, r.h);
       if (!orientacion) return null;
       const areaNecesaria = (w * h) / 1e6;
-      const areaRetazo = (r.w * r.h) / 1e6;
+      const areaRetazo = areaRetazoMM2(r) / 1e6;
       return {
         ...r,
         cantidadSolicitada: cantidad,
+        irregular,
         disponibles: unidadesDisponibles(r),
         rotacion: orientacion.rotacion,
         areaNecesariaM2: areaNecesaria,
@@ -173,7 +280,11 @@ export function asignacionesRetazoDeItems(items = []) {
   const porId = new Map();
   for (const item of items || []) {
     const id = String(item?.retazoId || '').trim();
-    const cantidad = Math.max(0, Math.round(n(item?.cantidad, 0)));
+    // `_retazoUnidades` lo guarda el cotizador: las unidades que usa el
+    // anidado. En un retazo entran varias piezas, así que reservar una unidad
+    // por pieza bloqueaba stock que nadie iba a cortar. Sin el dato
+    // (presupuestos viejos) se reserva una por pieza, que es lo seguro.
+    const cantidad = Math.max(0, Math.round(n(item?._retazoUnidades ?? item?.cantidad, 0)));
     if (!id || cantidad <= 0) continue;
     porId.set(id, (porId.get(id) || 0) + cantidad);
   }
