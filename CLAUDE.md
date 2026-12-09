@@ -684,7 +684,33 @@ nueva se contrasta con el flujo integral comercial → ingeniería → material 
 producción → calidad → entrega, y con referentes industriales oficiales.
 
 La conexión de máquina es **sólo lectura** hasta tener controlador y protocolo
-confirmados. `telemetria.js` es el contrato canónico; ningún adaptador mete su
+confirmados.
+
+### La pasarela de máquina (`scripts/puente-maquina.js` + `scripts/pasarela/`)
+
+- **Adaptadores** en `pasarela/adaptadores/`. Sólo `modbus-tcp` está
+  implementado; `opcua` y `mtconnect` tiran un error que dice qué falta
+  (modelo de control, endpoint, nodos). No escribirlos contra un servidor
+  imaginario. Un test recorre TODA la carpeta y falla si aparece un código de
+  escritura Modbus (5, 6, 15, 16).
+- **Cola en disco** (`pasarela/cola.js`): JSONL + archivo de desplazamiento.
+  Si KORT no responde, las muestras esperan con su hora de LECTURA y salen en
+  orden FIFO por `POST /api/telemetria/lote`. Cada muestra lleva `id`; el
+  servidor ignora repetidos (índice único `maquina_id + muestra_id`), así que
+  reenviar un lote cuya respuesta se perdió no duplica minutos. Con la cola
+  llena se tiran las más viejas y se cuentan.
+- **El lote no se rechaza entero por una muestra inválida**: si se rechazara,
+  la pasarela reintentaría la misma basura para siempre.
+- `src/core/actividad-maquina.js` saca episodios, paradas, alarmas con
+  principio y fin, y horas de haz. ⚠️ **Un hueco de señal es `sin-senal`,
+  nunca el último estado conocido.** ⚠️ Horas de haz: contador de la fuente >
+  potencia muestreada > estado (marcado como COTA SUPERIOR, incluye rápidos).
+  Un salto del contador mayor que el tiempo transcurrido (palabras invertidas)
+  se descarta y se cuenta; uno que baja es un reinicio. La resolución sale del
+  menor salto creíble (≤ 1 h): un contador de horas enteras pasa de 1203 a
+  1204 en un segundo y eso es legítimo.
+- `tests/run.js` → `test()` **espera las promesas**. Antes no lo hacía y un
+  test de PDF fallaba sin que nadie se enterara. `telemetria.js` es el contrato canónico; ningún adaptador mete su
 dialecto en la UI. No llamar OEE a disponibilidad: faltan rendimiento contra
 ciclo ideal y calidad medida. La IA sugiere con fuente/confianza y siempre pasa
 por validadores determinísticos antes de afectar precio o fabricación.
