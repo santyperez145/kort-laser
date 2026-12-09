@@ -3464,12 +3464,49 @@ test('el anidado nunca queda peor que el motor anterior', () => {
   console.log(`      → ${viejas} piezas antes, ${nuevas} ahora (+${(((nuevas - viejas) / viejas) * 100).toFixed(1)} %)`);
 });
 
+/** Distancia mínima entre dos polígonos (vértice contra arista, en los dos sentidos). */
+function distanciaPolys(P, Q) {
+  const dps = (px, py, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const l2 = dx * dx + dy * dy;
+    let t = l2 ? ((px - a[0]) * dx + (py - a[1]) * dy) / l2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - a[0] - t * dx, py - a[1] - t * dy);
+  };
+  let m = Infinity;
+  for (const [A, B] of [[P, Q], [Q, P]]) {
+    for (const [x, y] of A) for (let j = 0; j < B.length; j++) m = Math.min(m, dps(x, y, B[j], B[(j + 1) % B.length]));
+  }
+  return m;
+}
+
+test('el anidado por forma real deja la separacion tambien arriba y abajo', () => {
+  // Regresion: solo se dilataban las columnas. 40 placas de 300x200 salian en
+  // filas de exactamente 200 mm, apoyadas una sobre otra con luz cero.
+  for (const [nombre, sh, w, h] of [
+    ['placa', makeShape(rect(0, 0, 300, 200)), 300, 200],
+    ['triangulo', makeShape(polyline([[0, 0], [240, 0], [120, 200]], true)), 240, 200],
+    ['escuadra', makeShape(polyline([[0, 0], [220, 0], [220, 40], [40, 40], [40, 220], [0, 220]])), 220, 220],
+  ]) {
+    for (const sep of [5, 8]) {
+      const r = nest([{ id: 'p', w, h, cantidad: 40, shape: sh }], { w: 3000, h: 1500 }, { separacion: sep, margen: 10 });
+      assert.equal(r.metodo, 'forma real');
+      const ps = r.chapas.flatMap((c) => c.piezas.map((p) => p.poly));
+      let min = Infinity;
+      for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) min = Math.min(min, distanciaPolys(ps[i], ps[j]));
+      assert.ok(min >= sep - 0.01, `${nombre} con ${sep} mm: dos piezas quedaron a ${min.toFixed(2)} mm`);
+    }
+  }
+});
+
 test('los triángulos ganan mucho al poder girarse', () => {
   const tri = makeShape(polyline([[0, 0], [240, 0], [120, 200]], true));
   const sinGiro = piezasEnUnaChapa(tri, 240, 200, 24000, NEST_VIEJO);
   const conGiro = piezasEnUnaChapa(tri, 240, 200, 24000);
-  assert.ok(conGiro >= sinGiro * 1.15,
-    `esperaba al menos 15 % más triángulos por chapa, pasó de ${sinGiro} a ${conGiro}`);
+  // Medido con la separación real (arriba y abajo también): 84 -> 88. Antes
+  // del arreglo daba 73 -> 92, pero esas filas iban pegadas sin luz vertical.
+  assert.ok(conGiro > sinGiro,
+    `girar tiene que meter más triángulos por chapa, pasó de ${sinGiro} a ${conGiro}`);
 });
 
 test('las rotaciones repetidas se descartan: un disco no se prueba ocho veces', () => {
