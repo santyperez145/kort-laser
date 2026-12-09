@@ -208,7 +208,21 @@ const cspEstricta = helmet.contentSecurityPolicy({
   directives: { ...directivasBase, scriptSrc: ["'self'"] },
 });
 
-/* Una sola política, sin excepciones. La que se afloja para `unsafe-inline`
+/* La única excepción, y acotada a un archivo: el trabajador que lee STEP.
+   occt-import-js (Open CASCADE en wasm) arma funciones con `new Function`, y
+   eso pide 'unsafe-eval'. Un trabajador toma la CSP de SU propia respuesta,
+   no la de la página: así el permiso queda en un contexto sin DOM, sin la
+   pantalla del cotizador, y la página sigue sin eval. Todo lo demás igual:
+   nada fuera de esta máquina (connect-src 'self'). */
+const ES_TRABAJADOR_STEP = /^step-trabajador-[\w-]+\.js$/;
+const CSP_TRABAJADOR_STEP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'",
+  "connect-src 'self'",
+  "object-src 'none'",
+].join('; ');
+
+/* Una sola política para la página, sin excepciones. La que se afloja para `unsafe-inline`
    desapareció con la interfaz anterior: ya no hay ningún script inline que
    autorizar. */
 app.use(cspEstricta);
@@ -846,6 +860,7 @@ if (hayBundle) {
   // Los assets de Vite llevan hash en el nombre: se pueden cachear fuerte.
   app.use(express.static(DIR_WEB, { index: false, maxAge: '7d', setHeaders: (res, f) => {
     if (f.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
+    if (ES_TRABAJADOR_STEP.test(path.basename(f))) res.setHeader('Content-Security-Policy', CSP_TRABAJADOR_STEP);
   } }));
 
   /* Un pedido de archivo que no existe: cualquier ruta cuyo último tramo

@@ -252,6 +252,21 @@ try {
     assert.doesNotMatch(await pagina.locator('main').innerText(), /editado a mano/);
   });
 
+  await test('un STEP de chapa plana se lee en el navegador y entra con su espesor', async () => {
+    const antes = await pagina.getByText(/^Ítems \(\d+\)$/).innerText().then((t) => Number(t.match(/\d+/)[0]));
+    await pagina.getByRole('button', { name: /Importar modelo 3D/ }).click();
+    await pagina.locator('input[type=file][accept=".step,.stp"]').setInputFiles(fileURLToPath(new URL('./step/placa.step', import.meta.url)));
+    const cuerpos = pagina.locator('[data-prueba="cuerpos-step"]');
+    // Carga el wasm desde esta máquina: con la CSP sin 'wasm-unsafe-eval' falla acá.
+    await cuerpos.getByText('Chapa plana').waitFor({ timeout: 30000 });
+    await cuerpos.getByText(/200,00 × 120,00 mm · espesor 2,00 mm/).waitFor();
+    await cuerpos.getByRole('button', { name: 'Importar esta pieza' }).click();
+    await esperarAviso('importada desde el STEP');
+    const despues = await pagina.getByText(/^Ítems \(\d+\)$/).innerText().then((t) => Number(t.match(/\d+/)[0]));
+    assert.equal(despues - antes, 1);
+    assert.ok((await subtotal()) > 0);
+  });
+
   await test('el diseñador de gabinetes agrega sus piezas como ítems cotizados', async () => {
     const antes = await pagina.getByText(/^Ítems \(\d+\)$/).innerText().then((t) => Number(t.match(/\d+/)[0]));
     await pagina.getByRole('button', { name: /Diseñar un producto/ }).click();

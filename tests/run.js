@@ -46,6 +46,8 @@ import { generarDXF, generarDXFNesting, ubicarEnChapa } from '../src/core/dxf-wr
 import { leerDXF } from '../src/core/dxf-read.js';
 import { repararSegmentos, HUECO_MAXIMO } from '../src/core/reparar-dxf.js';
 import { diseñarProducto, PRODUCTOS, paramsProducto } from '../src/core/productos.js';
+import { piezasDesdeSTEP, PARAMETROS_MALLA } from '../src/core/step-plano.js';
+import { createRequire } from 'node:module';
 import { cotizarItem, cotizarPresupuesto, planificarNesting, DEFAULT_CONFIG, redondear, descuentoPorCantidad } from '../src/core/pricing.js';
 import { construir, PIEZAS, paramsPorDefecto, getPieza } from '../src/core/library.js';
 import { revisarDatos, SETUP_PROGRAMA_REF, CARGA_CHAPA_REF, APROVECHAMIENTO_REF } from '../src/core/salud.js';
@@ -739,6 +741,62 @@ test('la bandeja toma cotas EXTERIORES: el desarrollo es L + 2H − 2 deduccione
   cerca(shapeBBox(pz.shape).w, 300 + 2 * 60 - 2 * bd, 1e-6);
   assert.equal(getPieza('bandeja').params.find((x) => x.key === 'L').label, 'Largo exterior');
   assert.equal(pz.modelo3D.L, 300 - 2 * t, 'el visor recibe la medida interior y le suma las paredes');
+});
+
+/* ================================================================== */
+grupo('Importación STEP (Open CASCADE)');
+
+// El mismo lector que usa la interfaz, corriendo en Node. Los modelos de
+// tests/step/ son inventados (ver LEEME.md).
+const occt = await createRequire(import.meta.url)('occt-import-js')();
+const leerSTEP = (nombre) => piezasDesdeSTEP(
+  occt.ReadStepFile(new Uint8Array(fs.readFileSync(path.join(__dirname, 'step', nombre))), PARAMETROS_MALLA)
+);
+// 200 × 120 con esquinas R10, agujero Ø20 y agujero Ø8
+const AREA_PLACA_STEP = 200 * 120 - (4 - Math.PI) * 100 - Math.PI * 100 - Math.PI * 16;
+const CORTE_PLACA_STEP = 2 * (180 + 100) + 2 * Math.PI * 10 + 2 * Math.PI * 10 + 2 * Math.PI * 4;
+
+test('una placa plana: espesor, medidas, área y corte EXACTOS (arcos reconstruidos)', () => {
+  const r = leerSTEP('placa.step');
+  assert.equal(r.cuerpos.length, 1);
+  const c = r.cuerpos[0];
+  assert.equal(c.plana, true);
+  cerca(c.espesor, 2, 1e-6, 'espesor');
+  const b = shapeBBox(c.shape);
+  cerca(b.w, 200, 1e-3);
+  cerca(b.h, 120, 1e-3);
+  // Sin reconstruir arcos la malla subestima el área; el material se cobra con esto.
+  cerca(shapeArea(c.shape), AREA_PLACA_STEP, AREA_PLACA_STEP * 1e-5, 'área');
+  cerca(shapeCutLength(c.shape), CORTE_PLACA_STEP, 0.01, 'largo de corte');
+  assert.equal(shapePiercings(c.shape), 3);
+  assert.deepEqual(c.shape.holes.map((h) => h.segs.length), [1, 1], 'los agujeros vuelven a ser círculos');
+  assert.equal(c.shape.outer.segs.length, 8, '4 lados y 4 radios, sin cuerdas sueltas');
+  assert.equal(auditarFabricabilidad(c.shape, { espesor: 2 }).bloqueado, false);
+});
+
+test('la misma placa girada en el espacio sale igual y alineada con sus lados', () => {
+  const c = leerSTEP('placa-girada.step').cuerpos[0];
+  assert.equal(c.plana, true);
+  cerca(c.espesor, 2, 1e-6);
+  const b = shapeBBox(c.shape);
+  cerca(Math.max(b.w, b.h), 200, 1e-3);
+  cerca(Math.min(b.w, b.h), 120, 1e-3);
+  cerca(shapeArea(c.shape), AREA_PLACA_STEP, AREA_PLACA_STEP * 1e-5);
+});
+
+test('una pieza plegada NO se despliega a ojo: se informa con su espesor', () => {
+  const c = leerSTEP('escuadra.step').cuerpos[0];
+  assert.equal(c.plana, false);
+  assert.equal(c.motivo, 'plegada');
+  cerca(c.espesor, 2, 1e-6);
+  assert.equal(c.shape, undefined, 'no inventa un desarrollo');
+  assert.ok(c.avisos.some((a) => a.nivel === 'error' && /desarrollo/.test(a.msg)));
+});
+
+test('un STEP ilegible no revienta: lo dice', () => {
+  const r = piezasDesdeSTEP(occt.ReadStepFile(new TextEncoder().encode('esto no es un STEP'), PARAMETROS_MALLA));
+  assert.equal(r.cuerpos.length, 0);
+  assert.ok(r.avisos.some((a) => a.nivel === 'error'));
 });
 
 /* ================================================================== */
