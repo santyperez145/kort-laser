@@ -350,7 +350,8 @@ export function generarDXFNesting(chapaLayout, shapesById, opts = {}) {
     titulo: opts.titulo || `KORT - Chapa ${chapaLayout.indice} - ${chapaLayout.w}x${chapaLayout.h} mm`,
     subtitulo:
       `Aprovechamiento ${(chapaLayout.aprovechamiento * 100).toFixed(1)} % - ${chapaLayout.piezas.length} piezas` +
-      (lineasComunes.length ? ` - Linea comun: ${lineasComunes.length} tramos (capa LINEA_COMUN)` : ''),
+      (lineasComunes.length ? ` - Linea comun: ${lineasComunes.length} tramos (capa LINEA_COMUN)` : '') +
+      (opts.leyendaKerf ? ` - ${opts.leyendaKerf}` : ''),
     lineasComunes,
     entradas,
   });

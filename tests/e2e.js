@@ -354,6 +354,25 @@ try {
   });
 
   /* ================================================================== */
+  grupo('Máquinas: sangría');
+
+  await test('la sangría se mide con el cuadrado de prueba y se guarda con la máquina', async () => {
+    await ir('/maquinas');
+    const tarjeta = pagina.locator('[data-prueba="sangria-maquina"]').first();
+    await tarjeta.waitFor();
+    await tarjeta.locator('[data-prueba="sangria-pieza"]').fill('99.85');
+    await tarjeta.locator('[data-prueba="sangria-agujero"]').fill('100.17');
+    await tarjeta.locator('[data-prueba="sangria-resultado"]').getByText('0,160 mm').waitFor();
+    await tarjeta.getByRole('button', { name: /Guardar medición/ }).click();
+    await tarjeta.locator('table').getByText('0,160 mm').waitFor();
+    await pagina.getByRole('button', { name: 'Guardar cambios' }).click();
+    await pagina.waitForTimeout(600);
+    const laser = (await api('maquinas')).find((m) => m.tipo === 'laser');
+    assert.equal(laser.optica?.sangrias?.[0]?.mm, 0.16);
+    assert.notEqual(laser.optica?.compensarEnDXF, true, 'por defecto compensa el CAM');
+  });
+
+  /* ================================================================== */
   grupo('Respaldo');
 
   await test('restaurar un respaldo desde Configuración funciona', async () => {
