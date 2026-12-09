@@ -41,7 +41,7 @@ import { rectanguloEnHueco, huecosDe, aprovecharHuecos } from '../src/core/hueco
 import { DEFAULT_GUILLOTINA, esRectangularPelada, puedeGuillotinarse, tiempoGuillotina, espesorMaximoGuillotina } from '../src/core/guillotina.js';
 import { panelDecorativo, MOTIVOS, PATRONES, ligamentoMinimo, tamanioParaGrilla } from '../src/core/decorativo.js';
 import { catalogo, variantes, resumenCatalogo, paramsDeVariante } from '../src/core/variantes.js';
-import { generarDXF, generarDXFNesting } from '../src/core/dxf-write.js';
+import { generarDXF, generarDXFNesting, ubicarEnChapa } from '../src/core/dxf-write.js';
 import { leerDXF } from '../src/core/dxf-read.js';
 import { repararSegmentos, HUECO_MAXIMO } from '../src/core/reparar-dxf.js';
 import { cotizarItem, cotizarPresupuesto, planificarNesting, DEFAULT_CONFIG, redondear, descuentoPorCantidad } from '../src/core/pricing.js';
@@ -2252,6 +2252,58 @@ test('evaluar funciona aunque el nesting normal sea por forma real', () => {
 });
 
 /* ================================================================== */
+
+grupo('DXF de nesting: cada pieza donde la puso el motor');
+
+/** Esquina inferior izquierda real de la pieza ubicada vs la del layout. */
+function desvioUbicacion(shape, p) {
+  const u = ubicarEnChapa(shape, p);
+  const pts = partesDe(u).flatMap((q) => flattenPath(q.outer, 0.2));
+  const minX = Math.min(...pts.map((q) => q[0]));
+  const minY = Math.min(...pts.map((q) => q[1]));
+  const ref = p.poly
+    ? [Math.min(...p.poly.map((q) => q[0])), Math.min(...p.poly.map((q) => q[1]))]
+    : [p.x, p.y];
+  return Math.hypot(minX - ref[0], minY - ref[1]);
+}
+
+test('una pieza girada 180 o 270 grados no sale girada 90 en el DXF', () => {
+  // Regresion: el DXF giraba 90 cualquier rot distinto de cero. Un triangulo
+  // a 180 salia encimado sobre el de al lado.
+  const tri = makeShape(polyline([[0, 0], [240, 0], [0, 200]]));
+  const r = nest([{ id: 'p', w: 240, h: 200, cantidad: 30, shape: tri }], { w: 3000, h: 1500 },
+    { separacion: 5, margen: 10 });
+  const rots = new Set(r.chapas[0].piezas.map((p) => p.rot));
+  assert.ok(rots.has(180) || rots.has(270), 'el caso tiene que tener giros de 180 o 270');
+  for (const p of r.chapas[0].piezas) assert.ok(desvioUbicacion(tri, p) < 0.01, `rot ${p.rot}`);
+});
+
+test('con giro libre (45, 135) tambien coincide', () => {
+  const ele = makeShape(polyline([[0, 0], [220, 0], [220, 40], [40, 40], [40, 220], [0, 220]]));
+  const r = nest([{ id: 'p', w: 220, h: 220, cantidad: 20, shape: ele }], { w: 3000, h: 1500 },
+    { separacion: 5, margen: 10, rotaciones: [0, 45, 135], rotacionLibre: true });
+  assert.ok(r.chapas[0].piezas.some((p) => p.rot % 90 !== 0), 'tiene que haber giros no rectos');
+  for (const p of r.chapas[0].piezas) assert.ok(desvioUbicacion(ele, p) < 0.01, `rot ${p.rot}`);
+});
+
+test('multiparte y piezas metidas en un hueco van por su caja, en su lugar', () => {
+  const multi = makeShapeMulti([{ outer: rect(0, 0, 80, 120), holes: [] }, { outer: rect(100, 0, 60, 60), holes: [] }]);
+  const r = nest([{ id: 'p', w: 160, h: 120, cantidad: 12, shape: multi }], { w: 3000, h: 1500 }, { separacion: 5, margen: 10 });
+  for (const p of r.chapas[0].piezas) assert.ok(desvioUbicacion(multi, p) < 0.01, `rot ${p.rot}`);
+  const chapita = makeShape(rect(0, 0, 70, 50));
+  for (const p of [{ x: 300, y: 400, w: 70, h: 50, rot: 0 }, { x: 300, y: 400, w: 70, h: 50, rot: 90 }]) {
+    assert.ok(desvioUbicacion(chapita, p) < 1e-9, `rot ${p.rot}`);
+  }
+});
+
+test('las lineas de plegado giran con su pieza', () => {
+  const sh = { ...makeShape(rect(0, 0, 200, 100)), pliegues: [{ x1: 50, y1: 0, x2: 50, y2: 100 }] };
+  const u = ubicarEnChapa(sh, { x: 1000, y: 500, w: 200, h: 100, rot: 90 });
+  const l = u.pliegues[0];
+  // A 90 la linea vertical pasa a horizontal y queda dentro de la pieza
+  cerca(l.y1, l.y2, 1e-9, 'tiene que ser horizontal');
+  assert.ok(l.x1 >= 1000 - 1e-9 && l.x1 <= 1100 + 1e-9 && l.y1 > 500 && l.y1 < 700);
+});
 
 grupo('Linea comun aplicada al precio');
 
