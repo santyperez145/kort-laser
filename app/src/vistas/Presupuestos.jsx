@@ -36,6 +36,7 @@ import { cn } from '@/lib/utils';
 import { impactoMaterialRapido, carteraEnRiesgo, baseDeCosto, baseQueSeMovio } from '@core/vigencia.js';
 import { calcularCostoHoraMaquina, calcularEstructura } from '@core/costos.js';
 import { rentabilidad } from '@core/rentabilidad.js';
+import { SeguimientoPresupuestos, DialogoPerdido } from './presupuestos/Seguimiento';
 
 export function VistaPresupuestos() {
   const materiales = usarEstado((s) => s.materiales);
@@ -50,6 +51,7 @@ export function VistaPresupuestos() {
   const [soloRiesgo, setSoloRiesgo] = useState(false);
   const [orden, setOrden] = useState('fecha');
   const [aBorrar, setABorrar] = useState(null);
+  const [perdiendo, setPerdiendo] = useState(null);
 
   const { data: presupuestos = [], isLoading } = useQuery({
     queryKey: ['presupuestos'],
@@ -139,11 +141,13 @@ export function VistaPresupuestos() {
     }
   };
 
-  const cambiarEstado = async (p, nuevo) => {
+  const cambiarEstado = async (p, nuevo, extra = {}) => {
     // Aprobar no es cambiar una etiqueta: crea la orden y reserva retazos.
     if (nuevo === 'aprobado' && p.estado !== 'aprobado') return aProduccion(p);
+    // Perder un presupuesto sin decir por qué no deja nada que corregir
+    if (nuevo === 'rechazado' && !extra.motivoPerdida) return setPerdiendo(p);
     try {
-      await api.put('presupuestos/' + p.id, { estado: nuevo });
+      await api.put('presupuestos/' + p.id, { estado: nuevo, ...extra });
       recargar();
       toast.success('Estado actualizado');
     } catch (e) {
@@ -236,6 +240,8 @@ export function VistaPresupuestos() {
           </PanelCuerpo>
         </Panel>
       ) : null}
+
+      <SeguimientoPresupuestos presupuestos={presupuestos} config={config} sim={sim} alCambio={recargar} />
 
       <Panel>
         <PanelCab
@@ -393,6 +399,12 @@ export function VistaPresupuestos() {
           )}
         </PanelCuerpo>
       </Panel>
+
+      {perdiendo ? <DialogoPerdido presupuesto={perdiendo} alCerrar={() => setPerdiendo(null)} alConfirmar={(motivo) => {
+        const p = perdiendo;
+        setPerdiendo(null);
+        cambiarEstado(p, 'rechazado', { motivoPerdida: motivo });
+      }} /> : null}
 
       <Dialogo open={!!aBorrar} onOpenChange={(v) => !v && setABorrar(null)}>
         <ContenidoDialogo titulo="Eliminar presupuesto" ancho="max-w-md">

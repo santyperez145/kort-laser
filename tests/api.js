@@ -179,6 +179,33 @@ try {
     assert.equal((await pedir('GET', `/presupuestos/${presupuesto.id}`)).body.estado, 'enviado');
   });
 
+  await test('el servidor fecha cada cambio de estado y el navegador no puede reescribirlo', async () => {
+    const a = (await pedir('POST', '/presupuestos', { ...presupuestoDePrueba(), estado: 'borrador',
+      historialEstados: [{ estado: 'enviado', fecha: '2020-01-01T00:00:00Z' }], seguimiento: [{ fecha: '2020-01-01', nota: 'falso' }] })).body;
+    assert.deepEqual(a.historialEstados.map((h) => h.estado), ['borrador'], 'el historial lo arma el servidor');
+    assert.equal(a.seguimiento, undefined);
+    const b = (await pedir('PUT', `/presupuestos/${a.id}`, { estado: 'enviado', historialEstados: [] })).body;
+    assert.deepEqual(b.historialEstados.map((h) => h.estado), ['borrador', 'enviado']);
+    assert.ok(Date.now() - new Date(b.historialEstados[1].fecha) < 60000);
+    // Guardar sin cambiar estado (el cotizador manda todo) no agrega nada
+    const c = (await pedir('PUT', `/presupuestos/${a.id}`, { ...b, cliente: 'Otro nombre' })).body;
+    assert.equal(c.historialEstados.length, 2);
+
+    const s = await pedir('POST', `/presupuestos/${a.id}/seguimiento`, { nota: 'Dijo que lo ve el lunes', proximoContacto: '2026-12-14' });
+    assert.equal(s.status, 200);
+    assert.equal(s.body.seguimiento.length, 1);
+    assert.equal(s.body.proximoContacto, '2026-12-14');
+    // El cotizador guarda el presupuesto entero con una copia vieja: no borra el contacto
+    const d = (await pedir('PUT', `/presupuestos/${a.id}`, { ...b, seguimiento: [] })).body;
+    assert.equal(d.seguimiento.length, 1);
+    assert.equal((await pedir('POST', `/presupuestos/${a.id}/seguimiento`, { proximoContacto: 'mañana' })).status, 400);
+    assert.equal((await pedir('PUT', `/presupuestos/${a.id}`, { estado: 'rechazado', motivoPerdida: 'inventado' })).status, 400);
+    const e = (await pedir('PUT', `/presupuestos/${a.id}`, { estado: 'rechazado', motivoPerdida: 'precio' })).body;
+    assert.equal(e.proximoContacto, null, 'uno perdido ya no espera llamado');
+    assert.equal(e.historialEstados.at(-1).estado, 'rechazado');
+    await pedir('DELETE', `/presupuestos/${a.id}`);
+  });
+
   await test('la búsqueda encuentra el presupuesto por cliente', async () => {
     const r = await pedir('GET', '/presupuestos?q=cliente%20de%20prueba');
     assert.ok(r.body.some((p) => p.id === presupuesto.id));

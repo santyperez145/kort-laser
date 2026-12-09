@@ -322,6 +322,22 @@ vacío.
 **"—", no "0 %"**. Un guión dice "no se puede saber"; un cero miente para el
 lado tranquilizador.
 
+## Seguimiento de presupuestos: el servidor pone las fechas
+
+`src/core/seguimiento.js` dice a quién llamar hoy (agendado > vence en ≤ 2
+días > sin respuesta hace `DIAS_SIN_RESPUESTA` 🟡 3 días > vencido) y mide el
+cierre: tasa sobre los DECIDIDOS (un abierto puede ir para cualquier lado),
+por cantidad y por plata, mediana de días de enviado a aprobado, y motivos de
+pérdida. Con menos de `MINIMO_DECIDIDOS` (5) se muestra pero no se compara.
+
+⚠️ `historialEstados` lo escribe SÓLO el servidor al cambiar `estado`
+(`cambiosDePresupuesto()` en `server.js`), y un contacto es su propia acción
+(`POST /api/presupuestos/:id/seguimiento`). Lo que mande el navegador en esos
+campos se ignora: el cotizador guarda el presupuesto entero y con una copia
+vieja borraría los contactos; y un reloj de tablet mal puesto inventaría
+urgencias. Un presupuesto viejo sin historial usa su fecha y lo dice
+(`fechaAproximada`). Marcar rechazado pide el motivo (`MOTIVOS_PERDIDA`).
+
 ## Costo real por OT: consumo y precio, separados
 
 `src/core/costo-real.js`. El presupuesto guarda `costoPrevisto` (foto por

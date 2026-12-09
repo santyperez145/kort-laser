@@ -7553,6 +7553,77 @@ test('un bit dentro de un registro también es un contacto', async () => {
 
 fs.rmSync(dirCola, { recursive: true, force: true });
 
+grupo('Seguimiento de presupuestos');
+
+const SG = await import('../src/core/seguimiento.js');
+const HOY_SG = new Date('2026-12-09T15:00:00Z');
+const haceSG = (d) => new Date(HOY_SG.getTime() - d * 86400000).toISOString();
+const presSG = (id, estado, envio, extra = {}) => ({
+  id, numero: id, cliente: { nombre: extra.cliente || 'Metalúrgica Sur' }, estado,
+  resumen: { total: extra.total ?? 100000 },
+  historialEstados: [{ estado: 'borrador', fecha: haceSG(envio + 1) }, { estado: 'enviado', fecha: haceSG(envio) },
+    ...(extra.cierre != null ? [{ estado, fecha: haceSG(envio - extra.cierre) }] : [])],
+  ...extra,
+});
+
+test('a quién llamar hoy: agendado primero, después lo que vence, después lo que no contestó', () => {
+  const lista = [
+    presSG('nuevo', 'enviado', 1),
+    presSG('callado', 'enviado', 4, { total: 50000 }),
+    presSG('callado-grande', 'enviado', 5, { total: 900000 }),
+    presSG('vence', 'enviado', 9),
+    presSG('vencido', 'enviado', 14),
+    presSG('agendado', 'enviado', 2, { proximoContacto: '2026-12-09' }),
+    presSG('agendado-futuro', 'enviado', 8, { proximoContacto: '2026-12-20' }),
+    presSG('contactado', 'enviado', 5, { seguimiento: [{ fecha: haceSG(1), nota: 'lo ve' }] }),
+    presSG('ganado', 'aprobado', 6, { cierre: 2 }),
+    { id: 'borrador', estado: 'borrador', fecha: haceSG(20) },
+  ];
+  const r = SG.pendientesDeSeguimiento(lista, { hoy: HOY_SG, validezDias: 10 });
+  assert.deepEqual(r.map((x) => x.id), ['agendado', 'vence', 'callado-grande', 'callado', 'vencido']);
+  assert.equal(r.find((x) => x.id === 'vencido').motivo, 'vencido');
+  assert.match(r.find((x) => x.id === 'vencido').msg, /sigue cubriendo/);
+  assert.ok(!r.some((x) => x.id === 'agendado-futuro'), 'con fecha elegida no se insiste antes');
+  assert.ok(!r.some((x) => x.id === 'contactado'), 'un contacto ayer reinicia la cuenta');
+});
+
+test('sin historial usa la fecha del presupuesto y lo marca como aproximada', () => {
+  const viejo = { id: 'v', estado: 'enviado', fecha: haceSG(5), resumen: { total: 1 } };
+  const [r] = SG.pendientesDeSeguimiento([viejo], { hoy: HOY_SG, validezDias: 10 });
+  assert.equal(r.motivo, 'sin-respuesta');
+  assert.equal(r.fechaAproximada, true);
+  // Sin ninguna fecha no se inventa una
+  assert.equal(SG.pendientesDeSeguimiento([{ id: 'x', estado: 'enviado' }], { hoy: HOY_SG }).length, 0);
+});
+
+test('tasa de cierre: sobre los decididos, por cliente, y no se compara con pocos', () => {
+  const lista = [
+    presSG('g1', 'aprobado', 20, { cierre: 2, total: 300000 }),
+    presSG('g2', 'facturado', 30, { cierre: 4, total: 200000, historialEstados: [{ estado: 'enviado', fecha: haceSG(30) }, { estado: 'aprobado', fecha: haceSG(26) }, { estado: 'facturado', fecha: haceSG(10) }] }),
+    presSG('p1', 'rechazado', 15, { motivoPerdida: 'precio', total: 100000, cliente: 'Herrería Norte' }),
+    presSG('p2', 'rechazado', 12, { motivoPerdida: 'precio', total: 100000, cliente: 'Herrería Norte' }),
+    presSG('p3', 'vencido', 25, { total: 100000 }),
+    presSG('abierto', 'enviado', 3, { total: 999999 }),
+    { id: 'b', estado: 'borrador', resumen: { total: 5 } },
+  ];
+  const t = SG.tasaDeCierre(lista);
+  assert.equal(t.enviados, 6, 'los borradores no cuentan');
+  assert.equal(t.ganados, 2);
+  assert.equal(t.perdidos, 3);
+  cerca(t.tasa, 2 / 5, 1e-9);
+  cerca(t.tasaMonto, 500000 / 800000, 1e-9);
+  assert.equal(t.diasParaCerrar, 3, 'mediana de 2 y 4 días');
+  assert.equal(t.confiable, true);
+  assert.equal(t.motivos[0].id, 'precio');
+  assert.equal(t.motivos.find((m) => m.id === 'sin-respuesta').cantidad, 1, 'un vencido sin motivo es que no respondió');
+  assert.ok(t.hallazgos.some((h) => /precio/.test(h)));
+  const norte = t.clientes.find((c) => c.cliente === 'Herrería Norte');
+  assert.equal(norte.tasa, 0);
+  assert.equal(norte.confiable, false);
+  assert.equal(SG.tasaDeCierre(lista.slice(0, 3)).confiable, false);
+  assert.equal(SG.tasaDeCierre([]).tasa, null, 'sin decididos es "—", no 0 %');
+});
+
 await Promise.all(asincronos);
 
 if (dbt) {
