@@ -508,6 +508,50 @@ class ChapaForma {
   }
 }
 
+/**
+ * El giro y la traslación que llevan la forma ORIGINAL a donde quedó en la
+ * chapa: `rotar(grados)` alrededor del origen y después sumar `(dx, dy)`.
+ *
+ * ⚠️ Vive acá, al lado del motor, a propósito. El DXF de nesting giraba toda
+ * pieza con `rot` distinto de cero como si fueran 90°: una pieza que el motor
+ * había puesto a 180° o 270° salía en el DXF girada 90°, encimada sobre la de
+ * al lado. Con giros libres (45°, 7,5°) era peor. Se corta lo que dice el
+ * DXF, no lo que dibuja el visor.
+ *
+ * Con contorno (`poly`, motor de forma real) la traslación se deduce de un
+ * punto que el motor ya colocó: el primero de `poly` es el primero del
+ * contorno que se anidó, girado y movido. Recalcularla repitiendo la cuenta
+ * del motor sería tener dos cuentas que tarde o temprano dicen cosas
+ * distintas. El primer punto de `flattenPath` es el inicio del primer
+ * segmento, así que no depende de la tolerancia con que se aplanó.
+ *
+ * Sin contorno (motor rectangular, piezas metidas en un hueco) la pieza va
+ * por su caja: se gira y se apoya la caja exacta en `(x, y)`.
+ */
+export function colocacionDePieza(shape, p) {
+  const grados = p.rot === true ? 90 : Number(p.rot) || 0;
+  const a = (grados * Math.PI) / 180;
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  const rotar = ([x, y]) => [x * c - y * s, x * s + y * c];
+
+  if (p.poly?.length) {
+    // Misma base que usa `nestFormaReal`: la caja si es multiparte, el
+    // contorno exterior si no.
+    const ref = esMultiParte(shape) ? rectanguloDe(shapeBBox(shape))[0] : flattenPath(shape.outer, 1)[0];
+    const [rx, ry] = rotar(ref);
+    return { grados, dx: p.poly[0][0] - rx, dy: p.poly[0][1] - ry };
+  }
+
+  const b = shapeBBox(shape);
+  const esquinas = rectanguloDe(b).map(rotar);
+  // La caja de un contorno girado no es la caja girada salvo a múltiplos de
+  // 90°, que es lo único que producen estos dos caminos.
+  const minX = Math.min(...esquinas.map((q) => q[0]));
+  const minY = Math.min(...esquinas.map((q) => q[1]));
+  return { grados, dx: (Number(p.x) || 0) - minX, dy: (Number(p.y) || 0) - minY };
+}
+
 function nestFormaReal(items, chapa, opts) {
   const margen = opts.margen ?? 10;
   const sep = opts.separacion ?? 5;

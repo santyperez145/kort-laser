@@ -10,7 +10,8 @@
  * corten.
  */
 
-import { TAU, deg, partesDe, pathBBox, pointInPath } from './geometry.js';
+import { TAU, deg, partesDe, pathBBox, pointInPath, transformShape, transformPath } from './geometry.js';
+import { colocacionDePieza } from './nesting.js';
 import { detectarLineasComunes } from './linea-comun.js';
 
 export const CAPAS = {
@@ -299,8 +300,7 @@ export function generarDXFNesting(chapaLayout, shapesById, opts = {}) {
   for (const p of chapaLayout.piezas) {
     const base = shapesById[p.id];
     if (!base) continue;
-    const shape = p.rot ? rotar90(base) : base;
-    items.push({ shape, dx: p.x, dy: p.y });
+    items.push({ shape: ubicarEnChapa(base, p), dx: 0, dy: 0 });
   }
   /* Línea común: los contornos NO se recortan ni se fusionan. Entregar
      contornos abiertos obligaría a que el CAM los entienda, y uno que no los
@@ -322,6 +322,30 @@ export function generarDXFNesting(chapaLayout, shapesById, opts = {}) {
     lineasComunes,
   });
   return dxf;
+}
+
+/**
+ * La pieza tal como quedó en la chapa: contorno, agujeros, partes, líneas de
+ * plegado y grabados con el MISMO giro y la misma traslación. Antes sólo se
+ * giraban contorno y agujeros, y las líneas de plegado de una pieza girada
+ * salían en su lugar original, fuera de la pieza.
+ */
+export function ubicarEnChapa(shape, p) {
+  const { grados, dx, dy } = colocacionDePieza(shape, p);
+  const tr = { rot: (grados * Math.PI) / 180, dx, dy };
+  const out = transformShape(shape, tr);
+  const c = Math.cos(tr.rot);
+  const s = Math.sin(tr.rot);
+  const pt = (x, y) => [x * c - y * s + dx, x * s + y * c + dy];
+  if (shape.pliegues?.length) {
+    out.pliegues = shape.pliegues.map((l) => {
+      const [x1, y1] = pt(l.x1, l.y1);
+      const [x2, y2] = pt(l.x2, l.y2);
+      return { ...l, x1, y1, x2, y2 };
+    });
+  }
+  if (shape.grabados?.length) out.grabados = shape.grabados.map((g) => transformPath(g, tr));
+  return out;
 }
 
 function rotar90(shape) {
