@@ -213,6 +213,25 @@ try {
     assert.equal(await subtotal(), antes, 'apagarla vuelve exactamente al precio anterior');
   });
 
+  await test('el diseñador de gabinetes agrega sus piezas como ítems cotizados', async () => {
+    const antes = await pagina.getByText(/^Ítems \(\d+\)$/).innerText().then((t) => Number(t.match(/\d+/)[0]));
+    await pagina.getByRole('button', { name: /Diseñar un producto/ }).click();
+    const dlg = pagina.locator('[data-prueba="disenador-producto"]');
+    await dlg.getByText('Fabricable').waitFor();
+    await dlg.getByText(/Cuerpo de una pieza/).first().waitFor();
+    // Más hondo de lo que entra en la mesa como una pieza: tiene que pasar a armado.
+    await dlg.getByLabel('Profundidad total').fill('450');
+    await dlg.getByLabel('Ancho').fill('1000');
+    await dlg.getByLabel('Alto').fill('1400');
+    await dlg.getByText(/Cuerpo en U/).first().waitFor();
+    await dlg.getByRole('button', { name: /Agregar las \d+ piezas/ }).click();
+    await esperarAviso('piezas agregadas');
+    const despues = await pagina.getByText(/^Ítems \(\d+\)$/).innerText().then((t) => Number(t.match(/\d+/)[0]));
+    assert.equal(despues - antes, 4, 'cuerpo en U, tapas, puerta y placa');
+    assert.match(await pagina.locator('main').innerText(), /Gabinete metálico 1000×1400×450 · Techo y piso/);
+    assert.ok((await subtotal()) > 0);
+  });
+
   /* ================================================================== */
   grupo('Presupuesto → orden de trabajo');
 

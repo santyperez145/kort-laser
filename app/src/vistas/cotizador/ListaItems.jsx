@@ -3,6 +3,7 @@ import { Plus, Upload, Copy, X, Package, Image } from 'lucide-react';
 import { usarCotizador } from './contexto';
 import { Biblioteca, ImportarDXF } from './Modales';
 import { ImportarPlano } from './ImportarPlano';
+import { DisenadorProducto, IconoProducto } from './DisenadorProducto';
 import { Panel, PanelCab, PanelTitulo, PanelCuerpo } from '@/componentes/ui/panel';
 import { Boton } from '@/componentes/ui/boton';
 import { miniatura } from '@/lib/miniatura';
@@ -35,6 +36,7 @@ export function ListaItems() {
   const [abrirBiblioteca, setAbrirBiblioteca] = useState(false);
   const [abrirDXF, setAbrirDXF] = useState(false);
   const [abrirPlano, setAbrirPlano] = useState(false);
+  const [abrirProducto, setAbrirProducto] = useState(false);
 
   return (
     <>
@@ -103,6 +105,11 @@ export function ListaItems() {
             <Image />
             Importar plano (imagen o PDF)
           </Boton>
+          {/* Un producto entero (gabinete) en varias piezas de la biblioteca. */}
+          <Boton ancho="completo" onClick={() => setAbrirProducto(true)}>
+            <IconoProducto />
+            Diseñar un producto (gabinete)
+          </Boton>
           <Boton ancho="completo" tono="fantasma" onClick={duplicarItem} disabled={!doc.items.length}>
             <Copy />
             Duplicar el ítem actual
@@ -113,6 +120,7 @@ export function ListaItems() {
       <Biblioteca abierto={abrirBiblioteca} alCerrar={() => setAbrirBiblioteca(false)} />
       <ImportarDXF abierto={abrirDXF} alCerrar={() => setAbrirDXF(false)} />
       <ImportarPlano abierto={abrirPlano} alCerrar={() => setAbrirPlano(false)} />
+      <DisenadorProducto abierto={abrirProducto} alCerrar={() => setAbrirProducto(false)} />
     </>
   );
 }

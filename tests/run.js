@@ -44,6 +44,7 @@ import { catalogo, variantes, resumenCatalogo, paramsDeVariante } from '../src/c
 import { generarDXF, generarDXFNesting, ubicarEnChapa } from '../src/core/dxf-write.js';
 import { leerDXF } from '../src/core/dxf-read.js';
 import { repararSegmentos, HUECO_MAXIMO } from '../src/core/reparar-dxf.js';
+import { diseñarProducto, PRODUCTOS, paramsProducto } from '../src/core/productos.js';
 import { cotizarItem, cotizarPresupuesto, planificarNesting, DEFAULT_CONFIG, redondear, descuentoPorCantidad } from '../src/core/pricing.js';
 import { construir, PIEZAS, paramsPorDefecto, getPieza } from '../src/core/library.js';
 import { revisarDatos, SETUP_PROGRAMA_REF, CARGA_CHAPA_REF, APROVECHAMIENTO_REF } from '../src/core/salud.js';
@@ -642,6 +643,83 @@ test('un dibujo limpio sale idéntico y sin avisos de reparación', () => {
   assert.ok(!b.avisos.some((x) => x.codigo === 'reparado'));
   cerca(shapeCutLength(b.conjunto), shapeCutLength(a.conjunto), 1e-9);
   cerca(shapeArea(b.conjunto), shapeArea(a.conjunto), 1e-9);
+});
+
+/* ================================================================== */
+grupo('Diseñador de productos');
+
+const aceroGab = DEFAULT_MATERIALS[0];
+
+test('gabinete chico: cuerpo de una pieza, puerta y placa, todo piezas de la biblioteca', () => {
+  const r = diseñarProducto('gabinete', { W: 600, H: 800, D: 300 }, { espesor: 1.5, material: aceroGab });
+  assert.equal(r.construccion, 'monobloc');
+  assert.equal(r.bloqueado, false);
+  assert.deepEqual(r.componentes.map((c) => c.piezaId), ['bandeja', 'tapa-pestanas', 'placa']);
+  // La puerta suma su pestaña: el cuerpo es la profundidad total menos esa pestaña.
+  const cuerpo = r.componentes[0];
+  assert.equal(cuerpo.params.H, 300 - 20);
+  assert.equal(cuerpo.params.L, 600);
+  assert.equal(cuerpo.params.A, 800);
+  assert.ok(r.accesorios.some((a) => /Bisagras/.test(a.nombre)));
+  assert.ok(r.accesorios.every((a) => a.precio === undefined), 'los accesorios no llevan un precio inventado');
+});
+
+test('el peso del producto sale de las mismas piezas que se cotizan, no de una fórmula aparte', () => {
+  const r = diseñarProducto('gabinete', { W: 600, H: 800, D: 300 }, { espesor: 2, material: aceroGab });
+  let kg = 0;
+  for (const c of r.componentes) {
+    const pz = construir(c.piezaId, c.params, { espesor: c.espesor, material: aceroGab });
+    kg += pesoKg(shapeArea(pz.shape), c.espesor, aceroGab.densidad) * c.cantidad;
+  }
+  cerca(r.resumen.pesoKg, kg, 1e-9);
+});
+
+test('un gabinete hondo pasa a U + techo y piso porque el monobloc no entra en la mesa', () => {
+  const r = diseñarProducto('gabinete', { W: 1000, H: 1400, D: 400 }, { espesor: 1.5, material: aceroGab });
+  assert.equal(r.construccion, 'armado');
+  assert.ok(r.avisos.some((a) => /no entra en la mesa/.test(a.msg) && a.nivel === 'info'), 'dice por qué');
+  assert.equal(r.bloqueado, false);
+  for (const c of r.componentes) {
+    const enMesa = (c.ancho <= 3000 && c.alto <= 1500) || (c.alto <= 3000 && c.ancho <= 1500);
+    assert.ok(enMesa, `${c.nombre} ${c.ancho}×${c.alto} no entra`);
+  }
+});
+
+test('armado: la U entra adentro de las pestañas de las tapas con holgura', () => {
+  const t = 1.5;
+  const r = diseñarProducto('gabinete', { W: 600, H: 800, D: 300, construccion: 'armado' }, { espesor: t, material: aceroGab });
+  const u = r.componentes.find((c) => c.piezaId === 'canal-u');
+  const tapas = r.componentes.find((c) => c.rol === 'tapas');
+  assert.equal(tapas.cantidad, 2);
+  // Por fuera, la U mide lo que queda adentro de las pestañas, menos 0,5 por lado.
+  cerca(u.params.alma, tapas.params.L - 2 * t - 1, 1e-9);
+  cerca(u.params.ala, tapas.params.A - 2 * t - 1, 1e-9);
+  cerca(u.params.largo, 800 - 2 * t, 1e-9, 'la altura total es U + dos espesores de tapa');
+});
+
+test('un gabinete que no entra ni armado queda bloqueado y lo dice', () => {
+  const r = diseñarProducto('gabinete', { W: 2000, H: 2000, D: 600 }, { espesor: 1.5, material: aceroGab });
+  assert.equal(r.bloqueado, true);
+  assert.ok(r.avisos.some((a) => a.nivel === 'error' && /mesa/.test(a.msg)));
+});
+
+test('ningún producto da error con sus valores de fábrica en 1, 1,5 y 2 mm', () => {
+  for (const pr of PRODUCTOS) {
+    for (const t of [1, 1.5, 2]) {
+      const r = diseñarProducto(pr.id, paramsProducto(pr.id), { espesor: t, material: aceroGab });
+      const errores = r.avisos.filter((a) => a.nivel === 'error');
+      assert.equal(errores.length, 0, `${pr.id} en ${t} mm: ${errores.map((e) => e.msg).join(' / ')}`);
+    }
+  }
+});
+
+test('la bandeja toma cotas EXTERIORES: el desarrollo es L + 2H − 2 deducciones', () => {
+  const t = 2;
+  const pz = construir('bandeja', { L: 300, A: 200, H: 60 }, { espesor: t, material: aceroGab });
+  const bd = pz.desarrollo.pliegues[0].BD;
+  cerca(shapeBBox(pz.shape).w, 300 + 2 * 60 - 2 * bd, 1e-6);
+  assert.equal(getPieza('bandeja').params.find((x) => x.key === 'L').label, 'Largo exterior');
+  assert.equal(pz.modelo3D.L, 300 - 2 * t, 'el visor recibe la medida interior y le suma las paredes');
 });
 
 /* ================================================================== */
