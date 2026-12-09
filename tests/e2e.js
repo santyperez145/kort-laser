@@ -252,6 +252,16 @@ try {
     assert.doesNotMatch(await pagina.locator('main').innerText(), /editado a mano/);
   });
 
+  await test('"Buscar mejor" corre en un Web Worker y contesta sin colgar la vista', async () => {
+    // Prueba que el worker se compila, lo deja pasar la CSP y vuelve con algo.
+    // Con placas rectangulares lo normal es que no haya mejora, y está bien.
+    await pagina.locator('[data-prueba="buscar-nesting"]').click();
+    await pagina.getByText(/Anidado mejor|No encontré un anidado mejor/).first().waitFor({ timeout: 60000 });
+    if (/optimizado por búsqueda/.test(await pagina.locator('main').innerText())) {
+      await pagina.locator('[data-prueba="nesting-automatico"]').click();
+    }
+  });
+
   /* ================================================================== */
   grupo('Presupuesto → orden de trabajo');
 
