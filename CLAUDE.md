@@ -538,6 +538,15 @@ por ocupar la máquina, y el aviso es de error.
   Toda cuenta de área va por `areaRetazoMM2()`. Y un retazo aloja VARIAS
   piezas: se reservan `_retazoUnidades` (chapas del anidado), no `cantidad`.
 
+- **Un retazo medido de una foto trae su error y el nesting lo suma al margen.**
+  `retazo-foto.js` corrige la perspectiva con las 4 esquinas de una referencia
+  de medida conocida (homografía) y pasa a mm los vértices que marca una
+  persona: no detecta el borde sola ni adivina la escala. `incertidumbreMM`
+  sale de mover cada clic su error (que crece con la foto achicada en
+  pantalla) y viaja en `retazo.medicion`; `anidarEnRetazo` y
+  `candidatosRetazo` la suman al margen. Si pasa un cuarto del lado corto no
+  se mide. La foto no se guarda.
+
 - **El mapa de ocupación (`nesting-mapa.js`) dilata por media diagonal de
   celda además de media separación.** Es lo que garantiza que dos máscaras
   que no se pisan sean dos piezas a la separación o más. Achicarlo "para que

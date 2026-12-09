@@ -65,6 +65,25 @@ function normalizarContorno(contorno) {
   return Math.abs(areaPoligono(llevado)) > 1 ? llevado : null;
 }
 
+/**
+ * Cómo se midió el contorno. Hoy sólo existe la foto (`retazo-foto.js`): su
+ * `incertidumbreMM` el nesting la suma al margen, así que no se puede perder
+ * al normalizar.
+ */
+function normalizarMedicion(medicion) {
+  if (!medicion || typeof medicion !== 'object') return null;
+  const incertidumbreMM = positivo(medicion.incertidumbreMM);
+  return {
+    metodo: String(medicion.metodo || 'foto'),
+    incertidumbreMM,
+    referencia: String(medicion.referencia || '').trim(),
+    fecha: medicion.fecha || null,
+  };
+}
+
+/** Lo que hay que sumar al margen de anidado por cómo se midió el retazo. */
+export const margenExtraRetazo = (retazo) => normalizarMedicion(retazo?.medicion)?.incertidumbreMM || 0;
+
 export function normalizarRetazo(retazo = {}) {
   const estado = ESTADOS_RETAZO.includes(retazo.estado) ? retazo.estado : 'disponible';
   const contorno = normalizarContorno(retazo.contorno);
@@ -80,6 +99,7 @@ export function normalizarRetazo(retazo = {}) {
     h,
     recorte: contorno ? null : normalizarRecorte(retazo.recorte, w, h),
     contorno,
+    medicion: contorno ? normalizarMedicion(retazo.medicion) : null,
     cantidad: Math.max(0, Math.round(n(retazo.cantidad, 1))),
     estado,
     ubicacion: String(retazo.ubicacion || '').trim(),
@@ -254,7 +274,7 @@ export function candidatosRetazo(retazos = [], requisito = {}, opciones = {}) {
       // zonas utiles (que ya estan a `margen` del borde), no en la caja.
       const irregular = esRetazoIrregular(r);
       const orientacion = irregular
-        ? zonasDeRetazo(r, { margen, separacion: positivo(opciones.separacion, 5) })
+        ? zonasDeRetazo(r, { margen: margen + margenExtraRetazo(r), separacion: positivo(opciones.separacion, 5) })
           .map((z) => orientacionQueEntra(w, h, z.w, z.h)).find(Boolean)
         : orientacionQueEntra(w + margen * 2, h + margen * 2, r.w, r.h);
       if (!orientacion) return null;

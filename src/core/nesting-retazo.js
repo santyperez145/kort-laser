@@ -17,7 +17,7 @@
  */
 
 import { nest } from './nesting.js';
-import { contornoDeRetazo, zonasDeRetazo } from './retazos.js';
+import { contornoDeRetazo, margenExtraRetazo, zonasDeRetazo } from './retazos.js';
 import { huella } from './nesting-manual.js';
 
 const TOL = 0.05;
@@ -42,7 +42,9 @@ const adentro = (c, z) =>
  */
 export function anidarEnRetazo(items, retazo, opts = {}) {
   const contorno = contornoDeRetazo(retazo);
-  const margen = opts.margen ?? 10;
+  // Un retazo medido de una foto trae su error: se suma al margen para que
+  // ninguna pieza dependa de un milímetro que la foto no garantiza.
+  const margen = (opts.margen ?? 10) + margenExtraRetazo(retazo);
   const separacion = opts.separacion ?? 5;
   const maxChapas = opts.maxChapas ?? 200;
   const zonas = zonasDeRetazo(retazo, { margen, separacion });

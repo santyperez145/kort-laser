@@ -9,8 +9,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
-  Archive, Pencil, Plus, Save, Search, ShoppingCart, Trash2, X,
+  Archive, Camera, Pencil, Plus, Save, Search, ShoppingCart, Trash2, X,
 } from 'lucide-react';
+import { RetazoDesdeFoto } from '@/componentes/RetazoDesdeFoto';
 
 import { Panel, PanelCab, PanelTitulo, PanelCuerpo, Vacio } from '@/componentes/ui/panel';
 import { Boton } from '@/componentes/ui/boton';
@@ -72,6 +73,7 @@ export function VistaStock() {
   const sembrado = useRef(false);
   const [sucio, setSucio] = useState(false);
   const [editando, setEditando] = useState(null);
+  const [desdeFoto, setDesdeFoto] = useState(false);
   const [filtro, setFiltro] = useState({ materialId: '', estado: 'disponible', texto: '' });
   const [busqueda, setBusqueda] = useState({ materialId: '', espesor: '', w: '', h: '' });
 
@@ -147,6 +149,7 @@ export function VistaStock() {
         <div className="flex flex-wrap gap-2">
           <Boton tam="sm" onClick={() => setEditando(chapaVacia(materiales))}><Plus />Nueva chapa entera</Boton>
           <Boton tam="sm" onClick={() => setEditando(fichaVacia(materiales))}><Plus />Nuevo retazo</Boton>
+          <Boton tam="sm" data-prueba="retazo-desde-foto" onClick={() => setDesdeFoto(true)}><Camera />Retazo desde foto</Boton>
           <Boton tam="sm" tono={sucio ? 'corte' : 'neutro'} onClick={guardar} disabled={!sucio}>
             <Save />{sucio ? 'Guardar cambios' : 'Sin cambios'}
           </Boton>
@@ -245,6 +248,11 @@ export function VistaStock() {
         </PanelCuerpo>
       </Panel>
 
+      {desdeFoto ? <RetazoDesdeFoto alCerrar={() => setDesdeFoto(false)} alListo={({ contorno, medicion }) => {
+        setDesdeFoto(false);
+        setEditando({ ...fichaVacia(materiales), contorno, medicion, origen: 'foto' });
+      }} /> : null}
+
       {editando ? <DialogoRetazo retazo={editando} materiales={materiales} alCerrar={() => setEditando(null)} alGuardar={(datos) => {
         tocar((copia) => {
           const i = copia.findIndex((x) => x.id === datos.id);
@@ -309,6 +317,7 @@ function DialogoRetazo({ retazo, materiales, alCerrar, alGuardar }) {
       </div>
       {f.recorte && !contornoDeRetazo(f) ? <Aviso nivel="aviso" className="mt-3">El faltante tiene que ser más chico que el retazo en las dos medidas; si no, cargalo como rectangular con la medida que queda.</Aviso> : null}
       {contornoDeRetazo(f) ? <SiluetaRetazo retazo={f} /> : null}
+      {f.medicion?.metodo === 'foto' ? <Aviso nivel="info" className="mt-3">Medido de una foto contra una referencia de {f.medicion.referencia || 'medida conocida'}: puede estar corrido hasta {num(f.medicion.incertidumbreMM, 1)} mm, y eso se suma al margen al anidar.</Aviso> : null}
       <Campo etiqueta="Notas" className="mt-3"><AreaTexto rows={3} value={f.notas} onChange={(e) => actualizar('notas', e.target.value)} placeholder="Oxido, rayas, cara protegida, lado util..." /></Campo>
       {material ? <div className="mt-3 rounded-lg bg-panel-alto p-3 text-[12px] text-suave">Este registro representa <strong>{num(superficieRetazoM2(f), 2)} m²</strong>, <strong>{num(pesoRetazoKg(f, material), 1)} kg</strong> y aproximadamente <strong>{money(valorRetazo(f, material), '$', 0)}</strong> de material recuperable.</div> : null}
       <div className="mt-4 flex justify-end gap-2"><CerrarDialogo asChild><Boton><X />Cancelar</Boton></CerrarDialogo><Boton tono="corte" onClick={() => alGuardar({ ...normalizarRetazo(f), modificado: new Date().toISOString() })}><Save />Guardar retazo</Boton></div>

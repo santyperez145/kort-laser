@@ -3068,6 +3068,88 @@ test('el DXF de la chapa dibuja el contorno del retazo, no su caja', () => {
   assert.equal(aux, 6, 'una L son seis lados');
 });
 
+grupo('Retazo medido desde una foto');
+
+const RF = await import('../src/core/retazo-foto.js');
+const { margenExtraRetazo } = await import('../src/core/retazos.js');
+// Cámara simulada: una homografía con perspectiva fuerte (la chapa en el piso,
+// foto sacada parado y en diagonal). Lleva mm del plano a píxeles.
+const CAM = [[2.7, 0.75, 1200], [-0.15, 1.65, 900], [0.00004, 0.00018, 1]];
+const foto = (p) => RF.aplicarHomografia(CAM, p);
+// Hoja A4 apoyada sobre el retazo, torcida 20° respecto de sus bordes
+const a4 = (() => {
+  const c = Math.cos(0.35), s = Math.sin(0.35);
+  return [[0, 0], [297, 0], [297, 210], [0, 210]].map(([x, y]) => [300 + x * c - y * s, 150 + x * s + y * c]);
+})();
+// Una L de 1200×700 a la que le falta 500×300 arriba a la derecha
+const L_MM = [[0, 0], [1200, 0], [1200, 400], [700, 400], [700, 700], [0, 700]];
+const lados = (pts) => pts.map((p, i) => Math.hypot(pts[(i + 1) % pts.length][0] - p[0], pts[(i + 1) % pts.length][1] - p[1]));
+
+test('la homografía lleva cada punto exactamente a su lugar', () => {
+  const H = RF.homografia(a4.map(foto), [[0, 0], [297, 0], [297, 210], [0, 210]]);
+  assert.ok(H);
+  // Cualquier otro punto del plano vuelve a su posición: es la inversa de la cámara
+  const H2 = RF.homografia(L_MM.slice(0, 4).map(foto), L_MM.slice(0, 4));
+  for (const p of [[50, 60], [1100, 650], [600, 20]]) {
+    const q = RF.aplicarHomografia(H2, foto(p));
+    cerca(q[0], p[0], 1e-6); cerca(q[1], p[1], 1e-6);
+  }
+  assert.equal(RF.homografia([[0, 0], [1, 1], [2, 2], [3, 3]], [[0, 0], [1, 0], [1, 1], [0, 1]]), null, 'cuatro puntos en línea no definen nada');
+});
+
+test('una L fotografiada en perspectiva sale con sus medidas reales', () => {
+  const r = RF.medirRetazoEnFoto({ referencia: a4.map(foto), refW: 297, refH: 210, vertices: L_MM.map(foto) });
+  assert.deepEqual(r.errores, []);
+  // Enderezada al lado más largo: la caja vuelve a ser 1200×700
+  cerca(r.w, 1200, 0.15); cerca(r.h, 700, 0.15);
+  cerca(r.areaMM2, 1200 * 700 - 500 * 300, 200);
+  const l = lados(r.contorno).sort((a, b) => a - b);
+  const e = lados(L_MM).sort((a, b) => a - b);
+  l.forEach((v, i) => cerca(v, e[i], 0.2));
+  // Sale como retazo válido, antihorario y con la misma área
+  const ret = normalizarRetazo({ id: 'f', materialId: 'acero-sae1010', espesor: 2, contorno: r.contorno, medicion: { incertidumbreMM: r.incertidumbreMM } });
+  cerca(areaRetazoMM2(ret), r.areaMM2, 1);
+  assert.ok(r.incertidumbreMM > 0 && r.incertidumbreMM < 50, `incertidumbre ${r.incertidumbreMM}`);
+});
+
+test('la foto nunca inventa: sin medida, en desorden o con la referencia cruzada, no mide', () => {
+  const base = { referencia: a4.map(foto), refW: 297, refH: 210, vertices: L_MM.map(foto) };
+  assert.ok(RF.medirRetazoEnFoto({ ...base, refW: 0 }).errores.some((x) => /referencia/.test(x)));
+  const cruzada = [base.referencia[0], base.referencia[2], base.referencia[1], base.referencia[3]];
+  assert.ok(RF.medirRetazoEnFoto({ ...base, referencia: cruzada }).errores.length);
+  const desorden = [...base.vertices];
+  [desorden[1], desorden[3]] = [desorden[3], desorden[1]];
+  assert.ok(RF.medirRetazoEnFoto({ ...base, vertices: desorden }).errores.some((x) => /cruza/.test(x)));
+  assert.equal(RF.medirRetazoEnFoto({ ...base, vertices: desorden }).contorno, null);
+});
+
+test('referencia chica = más incertidumbre, y el nesting la suma al margen', () => {
+  const ref = (w, h) => [[0, 0], [w, 0], [w, h], [0, h]].map(([x, y]) => [300 + x, 150 + y]).map(foto);
+  const grande = RF.medirRetazoEnFoto({ referencia: a4.map(foto), refW: 297, refH: 210, vertices: L_MM.map(foto) });
+  const peor = RF.medirRetazoEnFoto({ referencia: ref(150, 100), refW: 150, refH: 100, vertices: L_MM.map(foto) });
+  assert.deepEqual(peor.errores, []);
+  assert.ok(peor.incertidumbreMM > grande.incertidumbreMM * 1.5, `${peor.incertidumbreMM} vs ${grande.incertidumbreMM}`);
+  assert.ok(peor.avisos.some((a) => a.nivel === 'aviso' && /corrida/.test(a.msg)));
+  // Una tarjeta de 60×40 para medir 1,2 m: la duda pasa el cuarto del lado corto y no se mide
+  const inutil = RF.medirRetazoEnFoto({ referencia: ref(60, 40), refW: 60, refH: 40, vertices: L_MM.map(foto) });
+  assert.equal(inutil.contorno, null);
+  assert.ok(inutil.errores.some((x) => /no sirve/.test(x)));
+  // La misma L con 40 mm de duda: una pieza que entra justa con 10 mm de margen ya no se ofrece
+  const exacta = { id: 'e', materialId: 'acero-sae1010', espesor: 2, contorno: L_MM, cantidad: 1 };
+  const dudosa = { ...exacta, id: 'd', medicion: { metodo: 'foto', incertidumbreMM: 40 } };
+  assert.equal(margenExtraRetazo(normalizarRetazo(dudosa)), 40, 'la medición sobrevive a normalizar');
+  const pieza = { materialId: 'acero-sae1010', espesor: 2, w: 650, h: 650 };
+  assert.equal(candidatosRetazo([exacta], pieza, { margen: 10 }).length, 1);
+  assert.equal(candidatosRetazo([dudosa], pieza, { margen: 10 }).length, 0);
+  const placa = makeShape(rect(0, 0, 200, 150));
+  const n = anidarEnRetazo([{ id: 'p', nombre: 'p', w: 200, h: 150, cantidad: 40, shape: placa }], normalizarRetazo(dudosa), { margen: 10, separacion: 5 });
+  for (const p of n.chapas[0].piezas) {
+    const k = huella(p, placa).caja;
+    const q = caja({ x: k.minX, y: k.minY, w: k.maxX - k.minX, h: k.maxY - k.minY });
+    assert.ok(distanciaPolys(q, L_MM) >= 50 - 1e-6, 'margen + incertidumbre');
+  }
+});
+
 /* ================================================================== */
 
 grupo('Revisión de los datos cargados');
