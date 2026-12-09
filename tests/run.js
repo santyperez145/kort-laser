@@ -3827,6 +3827,59 @@ test('el layout buscado se guarda como manual y la cotización lo usa', () => {
 });
 
 /* ================================================================== */
+grupo('Nesting por mapa de ocupación (NFP rasterizado)');
+
+const { anidarPorMapa, verificarExacto } = await import('../src/core/nesting-mapa.js');
+const PIEZA_C = makeShape(polyline([[0, 0], [200, 0], [200, 40], [40, 40], [40, 160], [200, 160], [200, 200], [0, 200]], true));
+const CHAPITA = makeShape(rect(0, 0, 70, 60));
+const CHAPA_M = { w: 2440, h: 1220 };
+const OPTS_MAPA = { margen: 10, separacion: 5 };
+const ITEMS_C = [
+  { id: 'C', nombre: 'C', w: 200, h: 200, cantidad: 45, shape: PIEZA_C },
+  { id: 'q', nombre: 'q', w: 70, h: 60, cantidad: 200, shape: CHAPITA },
+];
+
+test('las chapitas entran por el costado en la boca de las C: una chapa en vez de dos', () => {
+  // Medido: el motor de perfil apoya desde arriba y necesita 2 chapas; con el
+  // mapa las chapitas llenan las bocas de las C y entra todo en 1.
+  const base = nest(ITEMS_C, CHAPA_M, { ...OPTS_MAPA, calidad: 'maxima' });
+  const r = optimizarNesting(ITEMS_C, CHAPA_M, OPTS_MAPA, { intentos: 4, semilla: 1 });
+  assert.equal(base.cantidadChapas, 2);
+  assert.equal(r.cantidadChapas, 1);
+  assert.equal(r.busqueda.parametros.motor, 'mapa');
+  assert.equal(r.chapas[0].piezas.length, 245);
+  // El validador exacto del editor a mano (contorno real, ubicado como en el DXF)
+  assert.deepEqual(validarChapa(r.chapas[0], { C: PIEZA_C, q: CHAPITA }, OPTS_MAPA), []);
+});
+
+test('el DXF ubica cada pieza del mapa donde la dibuja el visor', () => {
+  const r = anidarPorMapa(ITEMS_C.map((i) => ({ ...i, cantidad: 6 })), CHAPA_M, OPTS_MAPA);
+  for (const p of r.chapas[0].piezas) {
+    const k = huella(p, p.id === 'C' ? PIEZA_C : CHAPITA).caja;
+    const xs = p.poly.map((q) => q[0]), ys = p.poly.map((q) => q[1]);
+    cerca(k.minX, Math.min(...xs), 0.5);
+    cerca(k.minY, Math.min(...ys), 0.5);
+    cerca(k.maxX, Math.max(...xs), 0.5);
+    cerca(k.maxY, Math.max(...ys), 0.5);
+  }
+});
+
+test('la verificación exacta rechaza dos piezas encimadas o pegadas', () => {
+  const r = anidarPorMapa([{ id: 'q', nombre: 'q', w: 70, h: 60, cantidad: 2, shape: CHAPITA }], CHAPA_M, OPTS_MAPA);
+  assert.equal(verificarExacto(r, CHAPA_M, OPTS_MAPA), true);
+  const [a, b] = r.chapas[0].piezas;
+  const pegada = { ...b, poly: a.poly.map(([x, y]) => [x + 72, y]) }; // a 2 mm
+  assert.equal(verificarExacto({ chapas: [{ piezas: [a, pegada] }] }, CHAPA_M, OPTS_MAPA), false);
+  const afuera = { ...a, poly: a.poly.map(([x, y]) => [x - 8, y]) };
+  assert.equal(verificarExacto({ chapas: [{ piezas: [afuera] }] }, CHAPA_M, OPTS_MAPA), false);
+});
+
+test('el mapa respeta las piezas que no se pueden girar', () => {
+  const r = anidarPorMapa([{ id: 'C', nombre: 'C', w: 200, h: 200, cantidad: 10, shape: PIEZA_C, rotable: false }], CHAPA_M, OPTS_MAPA);
+  assert.ok(r.chapas[0].piezas.every((p) => p.rot === 0));
+});
+
+/* ================================================================== */
 grupo('Nesting: rotación y acomodado');
 
 const { PESOS, angulosMinimaArea } = await import('../src/core/nesting.js');
