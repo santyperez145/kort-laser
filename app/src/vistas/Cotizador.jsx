@@ -447,6 +447,9 @@ export function VistaCotizador() {
           shape: it.origen === 'libreria' ? undefined : it.shape,
           gas: r?.corte?.gasTipo ?? it.gas ?? null,
           _pesoTotal: r?.geometria?.pesoTotal ?? 0,
+          // Unidades de retazo que usa el anidado (0 si el retazo se descartó):
+          // es lo que se reserva al aprobar, no una unidad por pieza.
+          ...(it.retazoId ? { _retazoUnidades: r?.retazo ? r.retazo.unidades : 0 } : {}),
           _largoCorte: r?.geometria?.largoCorteMM ?? 0,
           _precioNeto: r?.precio?.neto ?? 0,
           _costoTotal: r?.costos?.total ?? 0,

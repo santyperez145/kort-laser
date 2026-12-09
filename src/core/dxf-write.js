@@ -207,7 +207,7 @@ function planDeCorteSeguro(lista) {
  *   lineasPlegado : [{x1,y1,x2,y2,label}]  en capa PLEGADO
  *   grabados      : [Path]                 en capa GRABADO
  *   textos        : [{x,y,h,txt}]
- *   marco         : {w,h} dibuja el contorno de la chapa en AUXILIAR
+ *   marco         : {w,h,contorno?} dibuja el contorno de la chapa en AUXILIAR
  *   titulo        : string, cartela informativa
  */
 export function generarDXF(shapes, opts = {}) {
@@ -253,11 +253,15 @@ export function generarDXF(shapes, opts = {}) {
   b.p(0, 'SECTION').p(2, 'ENTITIES');
 
   if (opts.marco) {
-    const { w, h } = opts.marco;
-    entLine(b, CAPAS.AUXILIAR.nombre, 0, 0, w, 0);
-    entLine(b, CAPAS.AUXILIAR.nombre, w, 0, w, h);
-    entLine(b, CAPAS.AUXILIAR.nombre, w, h, 0, h);
-    entLine(b, CAPAS.AUXILIAR.nombre, 0, h, 0, 0);
+    const { w, h, contorno } = opts.marco;
+    // Un retazo irregular se dibuja con su contorno real: el programador
+    // tiene que ver dónde NO hay material.
+    const pts = Array.isArray(contorno) && contorno.length >= 3 ? contorno : [[0, 0], [w, 0], [w, h], [0, h]];
+    for (let i = 0; i < pts.length; i++) {
+      const [x1, y1] = pts[i];
+      const [x2, y2] = pts[(i + 1) % pts.length];
+      entLine(b, CAPAS.AUXILIAR.nombre, x1, y1, x2, y2);
+    }
   }
 
   // El orden importa en taller: interiores antes que exteriores y piezas
@@ -314,7 +318,7 @@ export function generarDXFNesting(chapaLayout, shapesById, opts = {}) {
   }
   const dxf = generarDXF(items, {
     ...opts,
-    marco: { w: chapaLayout.w, h: chapaLayout.h },
+    marco: { w: chapaLayout.w, h: chapaLayout.h, contorno: chapaLayout.contorno },
     titulo: opts.titulo || `KORT - Chapa ${chapaLayout.indice} - ${chapaLayout.w}x${chapaLayout.h} mm`,
     subtitulo:
       `Aprovechamiento ${(chapaLayout.aprovechamiento * 100).toFixed(1)} % - ${chapaLayout.piezas.length} piezas` +

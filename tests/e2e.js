@@ -298,6 +298,25 @@ try {
   });
 
   /* ================================================================== */
+  grupo('Stock de retazos');
+
+  await test('un retazo en L se carga con su forma y se guarda', async () => {
+    await ir('/stock');
+    await pagina.getByRole('button', { name: /Nuevo retazo/ }).click();
+    const dlg = pagina.getByRole('dialog');
+    await dlg.getByRole('combobox').nth(2).click();
+    await pagina.getByRole('option', { name: /en L/ }).click();
+    await dlg.getByText(/Se anida sólo adentro del material/).waitFor();
+    assert.equal(await dlg.locator('svg polygon').count(), 1);
+    await dlg.getByRole('button', { name: /Guardar retazo/ }).click();
+    await pagina.getByRole('button', { name: /Guardar cambios/ }).click();
+    await esperarAviso('guardado');
+    const lista = await api('retazos');
+    assert.ok(lista.some((r) => r.recorte?.esquina === 'sup-der'), 'la L tiene que llegar al servidor');
+    await pagina.getByText('irregular').first().waitFor();
+  });
+
+  /* ================================================================== */
   grupo('Respaldo');
 
   await test('restaurar un respaldo desde Configuración funciona', async () => {

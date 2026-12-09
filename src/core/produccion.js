@@ -1,4 +1,6 @@
 /** Estado de taller y fotografía inmutable del plan vendido. */
+import { rectangulosInscriptos } from './huecos.js';
+
 const copiar = (valor) => valor == null ? valor : JSON.parse(JSON.stringify(valor));
 
 export function crearPlanProduccion(cotizacion, itemsOriginales = []) {
@@ -49,6 +51,39 @@ export function crearPlanProduccion(cotizacion, itemsOriginales = []) {
 const programaDe = (orden, id) => (orden?.planProduccion?.programas || []).find((p) => p.id === id);
 const piezaDe = (programa, ci, pi) => programa?.layout?.[ci]?.piezas?.[pi] || null;
 
+/** El contorno cortado por la recta horizontal y = y0, quedándose arriba. */
+function recortarArriba(poly, y0) {
+  const fuera = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const aDentro = a[1] >= y0;
+    const bDentro = b[1] >= y0;
+    if (aDentro) fuera.push(a);
+    if (aDentro !== bDentro) {
+      const t = (y0 - a[1]) / (b[1] - a[1]);
+      fuera.push([a[0] + t * (b[0] - a[0]), y0]);
+    }
+  }
+  return fuera;
+}
+
+/**
+ * En un retazo irregular la "franja de arriba" no es un rectángulo del ancho
+ * de la caja: la L puede no tener material ahí. Se recorta el contorno por
+ * encima de lo ocupado y se devuelve el mayor rectángulo INSCRIPTO en eso.
+ */
+function franjaDeRetazoIrregular(layout, separacion, opciones) {
+  const minLado = Math.max(1, Number(opciones.minLado ?? 100));
+  const minAreaMM2 = Math.max(0, Number(opciones.minAreaM2 ?? 0.05) * 1e6);
+  const arriba = recortarArriba(layout.contorno, Number(layout.alturaOcupada || 0) + separacion);
+  const [r] = arriba.length >= 3 ? rectangulosInscriptos(arriba, { margen: 0, separacion: 0, max: 1, minLado: 1 }) : [];
+  const w = r?.w || 0;
+  const alto = r?.h || 0;
+  const util = w >= minLado && alto >= minLado && w * alto >= minAreaMM2;
+  return { util, w, h: alto, areaM2: (w * alto) / 1e6, motivo: util ? null : 'Lo que queda intacto del retazo es demasiado chico para volver al stock.' };
+}
+
 /** Franja rectangular intacta; el esqueleto entre piezas no se promete como stock. */
 export function retazoSeguroDePrograma(programa, chapaIndice, medidas = {}, opciones = {}) {
   const layout = programa?.layout?.[Number(chapaIndice)];
@@ -57,6 +92,9 @@ export function retazoSeguroDePrograma(programa, chapaIndice, medidas = {}, opci
   const h = Number(medidas.h || layout.h);
   if (w + 1e-6 < layout.w || h + 1e-6 < layout.h) throw new Error('La chapa física es menor que la usada por el nesting.');
   const separacion = Math.max(0, Number(opciones.separacion ?? 5));
+  if (Array.isArray(layout.contorno) && layout.contorno.length >= 3) {
+    return franjaDeRetazoIrregular(layout, separacion, opciones);
+  }
   const alto = Math.max(0, h - Number(layout.alturaOcupada || h) - separacion);
   const minLado = Math.max(1, Number(opciones.minLado ?? 100));
   const minAreaMM2 = Math.max(0, Number(opciones.minAreaM2 ?? 0.05) * 1e6);

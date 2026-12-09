@@ -100,14 +100,8 @@ function mayorRectangulo(m, cols, filas) {
   return mejor;
 }
 
-/**
- * El mayor rectángulo utilizable dentro de un agujero, en milímetros.
- *
- * @param {Array} poly agujero en coordenadas de chapa
- * @param {number} separacion holgura al borde del agujero
- * @param {number} res tamaño de celda en mm
- */
-export function rectanguloEnHueco(poly, separacion = 5, res = 2) {
+/** Grilla de celdas adentro del contorno, ya achicada por la holgura al borde. */
+function mascaraUtil(poly, separacion, res, celdasBorde) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const [x, y] of poly) {
     if (x < minX) minX = x; if (x > maxX) maxX = x;
@@ -134,7 +128,7 @@ export function rectanguloEnHueco(poly, separacion = 5, res = 2) {
      pegada al contorno del agujero o los dos cortes se tocan y se arruinan.
      Se erosiona en vez de restar del rectángulo final porque el agujero puede
      no ser convexo. */
-  const r = Math.max(1, Math.round(separacion / res));
+  const r = celdasBorde ?? Math.max(1, Math.round(separacion / res));
   let mask = m;
   for (let p = 0; p < r; p++) {
     const n = new Uint8Array(mask);
@@ -163,14 +157,63 @@ export function rectanguloEnHueco(poly, separacion = 5, res = 2) {
     mask = n;
   }
 
-  const mejor = mayorRectangulo(mask, cols, filas);
+  return { mask, cols, filas, minX, minY };
+}
+
+/**
+ * El mayor rectángulo utilizable dentro de un agujero, en milímetros.
+ *
+ * @param {Array} poly agujero en coordenadas de chapa
+ * @param {number} separacion holgura al borde del agujero
+ * @param {number} res tamaño de celda en mm
+ */
+export function rectanguloEnHueco(poly, separacion = 5, res = 2) {
+  const m = mascaraUtil(poly, separacion, res);
+  if (!m) return null;
+  const mejor = mayorRectangulo(m.mask, m.cols, m.filas);
   if (mejor.area === 0) return null;
   return {
-    x: minX + mejor.x * res,
-    y: minY + mejor.y * res,
+    x: m.minX + mejor.x * res,
+    y: m.minY + mejor.y * res,
     w: mejor.w * res,
     h: mejor.h * res,
   };
+}
+
+/**
+ * Varios rectángulos utilizables dentro de un contorno, sin pisarse: el mayor,
+ * después el mayor de lo que queda, y así. Es lo que se usa para un retazo en
+ * L o con una esquina comida, donde un solo rectángulo tira una de las alas.
+ *
+ * Los rectángulos quedan a `margen` del contorno y a `separacion` entre sí,
+ * medidos sobre la grilla y redondeando hacia arriba: lo que se promete entra
+ * aunque la medida no sea múltiplo de la celda.
+ *
+ * @param {Array}  poly  contorno en mm
+ * @param {Object} opts  { margen, separacion, res, max, minLado }
+ */
+export function rectangulosInscriptos(poly, opts = {}) {
+  const res = opts.res ?? 2;
+  const margen = Math.max(0, opts.margen ?? 10);
+  const separacion = Math.max(0, opts.separacion ?? 5);
+  const max = opts.max ?? 3;
+  const minLado = opts.minLado ?? 30;
+  const m = mascaraUtil(poly, margen, res, Math.max(1, Math.ceil(margen / res - 1e-9)));
+  if (!m) return [];
+  const { mask, cols, filas } = m;
+  const sepCeldas = Math.ceil(separacion / res - 1e-9);
+  const zonas = [];
+  while (zonas.length < max) {
+    const r = mayorRectangulo(mask, cols, filas);
+    if (r.area === 0 || r.w * res < minLado || r.h * res < minLado) break;
+    zonas.push({ x: m.minX + r.x * res, y: m.minY + r.y * res, w: r.w * res, h: r.h * res });
+    // Se borra el rectángulo más la separación: la próxima zona no puede
+    // tener piezas a menos de eso de las de ésta.
+    for (let y = Math.max(0, r.y - sepCeldas); y < Math.min(filas, r.y + r.h + sepCeldas); y++) {
+      for (let x = Math.max(0, r.x - sepCeldas); x < Math.min(cols, r.x + r.w + sepCeldas); x++) mask[y * cols + x] = 0;
+    }
+  }
+  return zonas;
 }
 
 /* ── Buscar todos los huecos aprovechables de una chapa ────────────────── */

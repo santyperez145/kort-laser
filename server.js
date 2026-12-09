@@ -312,7 +312,8 @@ function validarEdicionRetazos(lista) {
         errores.push(`No se puede quitar la reserva de la orden ${reserva.ordenId} desde Stock.`);
       }
     }
-    if (r.materialId !== anterior.materialId || r.espesor !== anterior.espesor || r.w !== anterior.w || r.h !== anterior.h) {
+    if (r.materialId !== anterior.materialId || r.espesor !== anterior.espesor || r.w !== anterior.w || r.h !== anterior.h
+      || JSON.stringify(r.recorte) !== JSON.stringify(anterior.recorte) || JSON.stringify(r.contorno) !== JSON.stringify(anterior.contorno)) {
       errores.push(`No se pueden cambiar medidas o material del retazo ${r.id} mientras está reservado.`);
     }
   }

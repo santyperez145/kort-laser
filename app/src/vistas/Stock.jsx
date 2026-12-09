@@ -21,7 +21,7 @@ import { usarEstado } from '@/lib/estado';
 import { money, num } from '@/lib/formato';
 import { cn } from '@/lib/utils';
 import {
-  candidatosRetazo, cantidadReservada, normalizarRetazo, pesoRetazoKg, resumenStockRetazos, superficieRetazoM2, unidadesDisponibles, valorRetazo,
+  candidatosRetazo, cantidadReservada, contornoDeRetazo, normalizarRetazo, pesoRetazoKg, resumenStockRetazos, superficieRetazoM2, unidadesDisponibles, valorRetazo,
 } from '@core/retazos.js';
 import { planReposicion } from '@core/reposicion.js';
 
@@ -155,7 +155,7 @@ export function VistaStock() {
 
       <Aviso nivel="info">
         Cargá cada sobrante con su medida real y ubicación. El sistema sólo ofrece un retazo si coincide el material,
-        el espesor y entra el rectángulo envolvente de la pieza; el nesting confirma el encastre final antes de cortar.
+        el espesor y entra el rectángulo envolvente de la pieza. Si al retazo le falta una esquina, cargalo en L: se anida sólo donde hay material.
       </Aviso>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -198,7 +198,7 @@ export function VistaStock() {
                     const m = porMaterial.get(r.materialId);
                     return <tr key={r.id} className="border-b border-borde/60 last:border-0 hover:bg-panel-alto">
                       <td className="px-3 py-2"><div className="font-semibold">{m?.nombre || r.materialId}</div><div className="text-[10.5px] text-tenue">{r.ubicacion || 'Sin ubicacion'}{r.lote ? ` · ${r.lote}` : ''}</div></td>
-                      <td className="px-3 py-2 font-mono text-suave">{r.w} × {r.h} · {r.espesor} mm</td>
+                      <td className="px-3 py-2 font-mono text-suave">{r.w} × {r.h} · {r.espesor} mm{contornoDeRetazo(r) ? <span className="ml-1 font-sans text-[10.5px] text-tenue">irregular</span> : null}</td>
                       <td className="px-3 py-2 text-right tabular-nums"><div>{r.cantidad}</div><div className="text-[10px] text-tenue">{unidadesDisponibles(r)} libres{cantidadReservada(r) ? ` · ${cantidadReservada(r)} reservadas` : ''}</div></td>
                       <td className="px-3 py-2 text-right tabular-nums">{num(superficieRetazoM2(r) / Math.max(1, r.cantidad), 2)} m²/u</td>
                       <td className="px-3 py-2 text-right tabular-nums">{num(pesoRetazoKg(r, m), 1)} kg</td>
@@ -261,6 +261,18 @@ function Kpi({ titulo, valor, detalle }) {
   return <Panel><PanelCuerpo><div className="text-[10px] font-bold uppercase tracking-wide text-tenue">{titulo}</div><div className="mt-1 text-xl font-bold tabular-nums text-tinta">{valor}</div><div className="mt-1 text-[11px] text-suave">{detalle}</div></PanelCuerpo></Panel>;
 }
 
+/** Dibujo a escala del retazo irregular, para ver que se cargó la esquina correcta. */
+function SiluetaRetazo({ retazo }) {
+  const c = contornoDeRetazo(retazo);
+  const r = normalizarRetazo(retazo);
+  const esc = 120 / Math.max(r.w, r.h, 1);
+  const pts = c.map(([x, y]) => `${x * esc},${(r.h - y) * esc}`).join(' ');
+  return <div className="mt-3 flex items-center gap-3 rounded-lg bg-panel-alto p-3 text-[12px] text-suave">
+    <svg width={r.w * esc} height={r.h * esc} className="shrink-0"><rect width={r.w * esc} height={r.h * esc} fill="none" stroke="currentColor" strokeOpacity="0.3" strokeDasharray="3 3" /><polygon points={pts} className="fill-chapa-500/30 stroke-chapa-500" /></svg>
+    <span>Se anida sólo adentro del material, a la distancia de margen del borde. Lo que cae en el faltante no se promete.</span>
+  </div>;
+}
+
 function DialogoRetazo({ retazo, materiales, alCerrar, alGuardar }) {
   const [f, setF] = useState(() => normalizarRetazo(retazo));
   const material = materiales.find((m) => m.id === f.materialId);
@@ -274,9 +286,29 @@ function DialogoRetazo({ retazo, materiales, alCerrar, alGuardar }) {
         <Campo etiqueta="Cantidad"><Entrada type="number" min="0" step="1" value={f.cantidad} onChange={(e) => actualizar('cantidad', +e.target.value || 0)} unidad="u." /></Campo>
         <Campo etiqueta="Ancho"><Entrada type="number" min="1" value={f.w} onChange={(e) => actualizar('w', +e.target.value || 0)} unidad="mm" /></Campo>
         <Campo etiqueta="Alto"><Entrada type="number" min="1" value={f.h} onChange={(e) => actualizar('h', +e.target.value || 0)} unidad="mm" /></Campo>
+        {f.contorno ? null : <>
+          <Campo etiqueta="Forma" ayuda="Si le falta una esquina, se anida sólo donde hay material.">
+            <Selector valor={f.recorte ? 'L' : 'rect'} alCambiar={(v) => actualizar('recorte', v === 'L' ? { w: Math.round(f.w / 2), h: Math.round(f.h / 2), esquina: 'sup-der' } : null)}>
+              <Opcion valor="rect">Rectangular</Opcion>
+              <Opcion valor="L">Le falta una esquina (en L)</Opcion>
+            </Selector>
+          </Campo>
+          {f.recorte ? <Campo etiqueta="Esquina que falta">
+            <Selector valor={f.recorte.esquina} alCambiar={(v) => actualizar('recorte', { ...f.recorte, esquina: v })}>
+              <Opcion valor="sup-der">Arriba a la derecha</Opcion>
+              <Opcion valor="sup-izq">Arriba a la izquierda</Opcion>
+              <Opcion valor="inf-der">Abajo a la derecha</Opcion>
+              <Opcion valor="inf-izq">Abajo a la izquierda</Opcion>
+            </Selector>
+          </Campo> : null}
+          {f.recorte ? <Campo etiqueta="Ancho del faltante"><Entrada data-prueba="recorte-w" type="number" min="1" value={f.recorte.w} onChange={(e) => actualizar('recorte', { ...f.recorte, w: +e.target.value || 0 })} unidad="mm" /></Campo> : null}
+          {f.recorte ? <Campo etiqueta="Alto del faltante"><Entrada data-prueba="recorte-h" type="number" min="1" value={f.recorte.h} onChange={(e) => actualizar('recorte', { ...f.recorte, h: +e.target.value || 0 })} unidad="mm" /></Campo> : null}
+        </>}
         <Campo etiqueta="Ubicacion"><Entrada value={f.ubicacion} onChange={(e) => actualizar('ubicacion', e.target.value)} placeholder="Rack A · nivel 2" /></Campo>
         <Campo etiqueta="Lote / referencia"><Entrada value={f.lote} onChange={(e) => actualizar('lote', e.target.value)} placeholder="OT-2026-0042" /></Campo>
       </div>
+      {f.recorte && !contornoDeRetazo(f) ? <Aviso nivel="aviso" className="mt-3">El faltante tiene que ser más chico que el retazo en las dos medidas; si no, cargalo como rectangular con la medida que queda.</Aviso> : null}
+      {contornoDeRetazo(f) ? <SiluetaRetazo retazo={f} /> : null}
       <Campo etiqueta="Notas" className="mt-3"><AreaTexto rows={3} value={f.notas} onChange={(e) => actualizar('notas', e.target.value)} placeholder="Oxido, rayas, cara protegida, lado util..." /></Campo>
       {material ? <div className="mt-3 rounded-lg bg-panel-alto p-3 text-[12px] text-suave">Este registro representa <strong>{num(superficieRetazoM2(f), 2)} m²</strong>, <strong>{num(pesoRetazoKg(f, material), 1)} kg</strong> y aproximadamente <strong>{money(valorRetazo(f, material), '$', 0)}</strong> de material recuperable.</div> : null}
       <div className="mt-4 flex justify-end gap-2"><CerrarDialogo asChild><Boton><X />Cancelar</Boton></CerrarDialogo><Boton tono="corte" onClick={() => alGuardar({ ...normalizarRetazo(f), modificado: new Date().toISOString() })}><Save />Guardar retazo</Boton></div>
