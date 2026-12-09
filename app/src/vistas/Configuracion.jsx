@@ -18,11 +18,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Save, RotateCcw, Plus, Trash2, Download, Upload, Building2, Percent,
-  Factory, ListOrdered, DatabaseBackup,
+  Factory, ListOrdered, DatabaseBackup, UsersRound,
 } from 'lucide-react';
 
 import { api } from '@/lib/api';
-import { usarEstado } from '@/lib/estado';
+import { usarEstado, usarPuede } from '@/lib/estado';
+import { PanelUsuarios } from '@/vistas/configuracion/Usuarios';
 import { descargar } from '@/lib/formato';
 import { Panel, PanelCab, PanelTitulo, PanelCuerpo } from '@/componentes/ui/panel';
 import { Boton } from '@/componentes/ui/boton';
@@ -63,6 +64,8 @@ export function VistaConfiguracion() {
   const guardarConfig = usarEstado((s) => s.guardarConfig);
   const cargar = usarEstado((s) => s.cargar);
   const sim = usarEstado((s) => s.simbolo());
+  const puedeUsuarios = usarPuede('usuarios');
+  const puedeRespaldo = usarPuede('respaldo');
 
   const [b, setB] = useState(null);
   const [guardando, setGuardando] = useState(false);
@@ -196,7 +199,8 @@ export function VistaConfiguracion() {
           <Pestania value="produccion"><Factory />Producción y gases</Pestania>
           <Pestania value="catalogos"><ListOrdered />Acabados y procesos</Pestania>
           <Pestania value="empresa"><Building2 />Empresa y PDF</Pestania>
-          <Pestania value="respaldo"><DatabaseBackup />Respaldo</Pestania>
+          {puedeRespaldo ? <Pestania value="respaldo"><DatabaseBackup />Respaldo</Pestania> : null}
+          {puedeUsuarios ? <Pestania value="usuarios"><UsersRound />Usuarios</Pestania> : null}
         </ListaPestanias>
 
         {/* ---------------- Comercial ---------------- */}
@@ -378,6 +382,13 @@ export function VistaConfiguracion() {
             </Panel>
           </div>
         </ContenidoPestania>
+
+        {/* ---------------- Usuarios ---------------- */}
+        {puedeUsuarios ? (
+          <ContenidoPestania value="usuarios" className="mt-4">
+            <PanelUsuarios />
+          </ContenidoPestania>
+        ) : null}
 
         {/* ---------------- Respaldo ---------------- */}
         <ContenidoPestania value="respaldo" className="mt-4">

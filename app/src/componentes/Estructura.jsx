@@ -7,15 +7,19 @@
  * precio se cae abajo. En una notebook de 1366 px la diferencia es esa.
  */
 
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { NavLink, useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   LayoutDashboard, Calculator, FileText, Factory, Users,
   Layers, Cpu, Wallet, Settings, Moon, Sun, Wifi, WifiOff, FoldVertical, Tags,
   UserRound, Archive,
-  RadioTower, MoreHorizontal,
+  RadioTower, MoreHorizontal, LogIn, LogOut, KeyRound,
 } from 'lucide-react';
+import { api } from '@/lib/api';
+import { Campo, Entrada } from '@/componentes/ui/campos';
+import { Aviso, Dialogo, ContenidoDialogo } from '@/componentes/ui/varios';
 import { usarEstado, usarOperario, usarTema } from '@/lib/estado';
 import { Boton } from '@/componentes/ui/boton';
 import { cn } from '@/lib/utils';
@@ -134,6 +138,110 @@ function SelectorOperario() {
   );
 }
 
+const NOMBRE_ROL = { dueno: 'Dueño', oficina: 'Oficina', operario: 'Operario' };
+
+/** Volver a la pantalla de ingreso sin perder la sesión que hay: sirve para
+    pasar de la tablet compartida (operario) al usuario propio. */
+function irAlIngreso() {
+  usarEstado.setState({ listo: false, requiereClave: true });
+}
+
+function CambiarClave({ abierto, alCerrar }) {
+  const [actual, setActual] = useState('');
+  const [nueva, setNueva] = useState('');
+  const [error, setError] = useState(null);
+  const guardar = async (ev) => {
+    ev.preventDefault();
+    setError(null);
+    try {
+      await api.put('sesion/clave', { actual, nueva });
+      toast.success('Contraseña cambiada. Las otras sesiones de tu usuario se cerraron.');
+      setActual(''); setNueva('');
+      alCerrar();
+    } catch (e) { setError(e.message); }
+  };
+  return (
+    <Dialogo open={abierto} onOpenChange={(v) => !v && alCerrar()}>
+      <ContenidoDialogo titulo="Cambiar mi contraseña" ancho="max-w-sm">
+        <form onSubmit={guardar} className="space-y-3">
+          <Campo etiqueta="Contraseña actual">
+            <Entrada type="password" autoComplete="current-password" value={actual} onChange={(e) => setActual(e.target.value)} />
+          </Campo>
+          <Campo etiqueta="Contraseña nueva" ayuda="Al menos 6 caracteres">
+            <Entrada type="password" autoComplete="new-password" value={nueva} onChange={(e) => setNueva(e.target.value)} />
+          </Campo>
+          {error ? <Aviso nivel="error">{error}</Aviso> : null}
+          <div className="flex justify-end gap-2 pt-2">
+            <Boton type="button" onClick={alCerrar}>Cancelar</Boton>
+            <Boton tono="corte" type="submit" disabled={!actual || nueva.length < 6}>Guardar</Boton>
+          </div>
+        </form>
+      </ContenidoDialogo>
+    </Dialogo>
+  );
+}
+
+/**
+ * Quién está usando KORT en este equipo. Con usuario, su nombre firma la
+ * bitácora y ya no se escribe a mano: el campo "Operario" sólo queda para la
+ * PC del taller o la tablet que entran sin usuario.
+ */
+function ZonaUsuario() {
+  const acceso = usarEstado((s) => s.acceso);
+  const cargar = usarEstado((s) => s.cargar);
+  const [cambiando, setCambiando] = useState(false);
+  const usuario = acceso?.usuario;
+
+  const salir = async () => {
+    try {
+      await api.del('sesion');
+    } catch { /* igual se recarga: el servidor dice cómo quedó */ }
+    await cargar().catch(() => {});
+  };
+
+  if (!usuario) {
+    return (
+      <>
+        <SelectorOperario />
+        {acceso?.origen === 'clave' && acceso?.hayUsuarios ? (
+          <span className="hidden xl:inline text-[11px] text-acero-300" title="La clave del taller entra como operario">
+            Tablet · operario
+          </span>
+        ) : null}
+        {acceso?.hayUsuarios ? (
+          <Boton tono="fantasma" tam="sm" onClick={irAlIngreso} title="Entrar con mi usuario"
+            className="text-acero-100 hover:bg-white/12 hover:text-white">
+            <LogIn className="size-4" />
+            <span className="hidden md:inline">Entrar</span>
+          </Boton>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <details className="relative shrink-0">
+      <summary className="flex h-9 cursor-pointer list-none items-center gap-2 rounded-lg border border-white/10 bg-white/8 px-2.5 text-acero-100 hover:bg-white/12 [&::-webkit-details-marker]:hidden">
+        <UserRound className="size-4 text-acero-300" />
+        <span className="max-w-[120px] truncate text-[12px] font-medium text-white">{usuario.nombre}</span>
+        <span className="hidden md:inline text-[10px] uppercase tracking-wide text-acero-300">{NOMBRE_ROL[usuario.rol]}</span>
+      </summary>
+      <div className="absolute right-0 top-[calc(100%+8px)] z-[80] grid min-w-[200px] gap-1 rounded-xl border border-white/10 bg-acero-900 p-2 shadow-2xl shadow-black/45 dark:bg-acero-950">
+        <div className="px-3 py-1.5 text-[11px] text-acero-300">Usuario: {usuario.usuario}</div>
+        <button type="button" onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); setCambiando(true); }}
+          className="flex items-center gap-2 rounded-lg px-3 py-2 text-left text-[12px] text-acero-200 hover:bg-white/10 hover:text-white">
+          <KeyRound className="size-3.5" />Cambiar mi contraseña
+        </button>
+        <button type="button" onClick={salir}
+          className="flex items-center gap-2 rounded-lg px-3 py-2 text-left text-[12px] text-acero-200 hover:bg-white/10 hover:text-white">
+          <LogOut className="size-3.5" />Salir
+        </button>
+      </div>
+      <CambiarClave abierto={cambiando} alCerrar={() => setCambiando(false)} />
+    </details>
+  );
+}
+
 export function Estructura({ children }) {
   const oscuro = usarTema((s) => s.oscuro);
   const alternar = usarTema((s) => s.alternar);
@@ -164,7 +272,7 @@ export function Estructura({ children }) {
         </nav>
 
         <div className="flex shrink-0 items-center gap-2">
-          <SelectorOperario />
+          <ZonaUsuario />
           <ChipConexion />
           <Boton
             tono="fantasma" tam="icono" onClick={alternar} title="Cambiar tema"

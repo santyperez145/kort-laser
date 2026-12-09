@@ -167,7 +167,7 @@ es stock confiable. La clave `OT:id:programa:chapa` evita duplicados si se
 reintenta una respuesta perdida; una confirmación diferente exige corrección
 explícita y nunca reemplaza trazabilidad en silencio.
 
-### Acceso: esta PC sin clave, la LAN con clave, Vercel sin escritura
+### Acceso: esta PC sin clave, la LAN con clave o usuario, Vercel sin escritura
 
 `src/server/acceso.js`. Antes cualquiera en la red podía reemplazar la base
 con `POST /api/respaldo`. Ahora:
@@ -183,7 +183,33 @@ con `POST /api/respaldo`. Ahora:
 - `POST /api/telemetria` sigue con su propio token (`KORT_MACHINE_TOKEN`) o
   sólo local: el puente no maneja cookies.
 - **`X-KORT-Operario` no es identidad**: lo escribe el navegador. Es para la
-  bitácora. No usarlo para decidir permisos.
+  bitácora. No usarlo para decidir permisos. Con sesión de usuario se ignora
+  y firma el usuario (y la bitácora guarda `usuario_id`).
+
+### Usuarios y roles (`src/server/usuarios.js`)
+
+Conviven con lo anterior, a propósito, para no romper las tablets:
+
+- **Sin usuarios, todo igual que antes.** El primero tiene que ser dueño.
+- **Con usuarios:** una sesión (`kort_sesion`, 180 días, el token se guarda
+  hasheado) manda siempre. Esta PC sin sesión sigue entrando como dueño,
+  salvo `seguridad.loginEnEstaPC` (sólo se prende estando adentro como
+  dueño). **La clave del taller baja a OPERARIO**: la tablet de la máquina
+  sigue andando, pero precios y configuración piden usuario.
+- Roles: `dueno` todo; `oficina` todo menos usuarios, respaldo, valores de
+  fábrica y máquinas; `operario` lee todo y escribe sólo lo del taller (lista
+  `ESCRITURAS_OPERARIO`). **Una ruta nueva queda cerrada para el operario**
+  hasta agregarla ahí. En `PUT /ordenes/:id` el operario sólo manda `estado`
+  (no `cancelado`) y `real`.
+- No se puede quedar sin dueño activo. Desactivar, cambiar rol o contraseña
+  cierra las sesiones de ese usuario.
+- El respaldo JSON no lleva usuarios ni sesiones, y restaurarlo no los toca.
+- Rescate sin interfaz: `npm run usuarios -- restablecer <usuario>` o
+  `-- abrir-esta-pc`, en la PC del taller.
+- ⚠️ El operario todavía VE costos y márgenes (las lecturas no se filtran
+  por rol). Ocultarlos es trabajo por vista, pendiente.
+- Varios talleres: preparado el esquema, no el aislamiento. Ver
+  `docs/MULTITALLER.md`.
 - **Con `VERCEL=1` se rechaza toda escritura (503)** salvo
   `KORT_PERMITIR_EFIMERO=1`: la base está en `/tmp` y se pierde sola. Ahí
   tampoco existe "esta PC": todo pide clave.
