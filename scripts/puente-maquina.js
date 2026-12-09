@@ -141,6 +141,44 @@ const EJEMPLO_CONTACTOS = {
   alarma: { fn: 'discreta', registro: null, invertido: false, origen: 'fuente', mapa: { 1: 'Falla de la fuente (contacto CTRL)' } },
 };
 
+/**
+ * La variante para el taller de KORT: control Raytools XC3000S. El control
+ * maneja la baliza de tres colores con salidas de 24 V (manual de puesta en
+ * marcha XC3000S, §7.6.12: rojo DO13, amarillo DO14, verde DO15, por
+ * defecto). Un módulo de entradas digitales aisladas leyendo esas tres
+ * salidas EN PARALELO con las lámparas da el estado de la máquina sin tocar
+ * el control, la fuente ni ningún protocolo.
+ *
+ * ⚠️ Qué color significa qué lo configura el control (§7.6.12): confirmalo
+ * mirando la baliza en cada situación antes de confiar en el mapa. Amarillo
+ * suele ser "pausa o espera": por eso va como `pausada`, que suma a tiempo
+ * ocioso igual que `inactiva`. Lo cablea un electricista, sin tensión,
+ * verificando que el módulo tome 24 V y que no cargue las salidas del control.
+ */
+export const EJEMPLO_BALIZA = {
+  _leeme: [
+    'Raytools XC3000S: tres entradas del módulo en paralelo con la baliza.',
+    'registro = número de entrada del módulo (suele empezar en 0).',
+    'Confirmá qué color usa el control para cada estado antes de confiar.',
+    'Sin luz encendida = inactiva. Rojo le gana a todo.',
+  ],
+  adaptador: 'modbus-tcp',
+  kort: { url: 'http://localhost:4321', token: '' },
+  maquinaId: 'laser-3kw',
+  intervaloMs: 1000,
+  cola: { ruta: 'data/pasarela/cola.jsonl', maxMB: 200 },
+  modbus: { host: '192.168.1.60', puerto: 502, unidad: 1, timeoutMs: 3000 },
+  campos: {},
+  estado: {
+    contactos: {
+      alarma: { fn: 'discreta', registro: null, _color: 'rojo (DO13)' },
+      pausada: { fn: 'discreta', registro: null, _color: 'amarillo (DO14)' },
+      produciendo: { fn: 'discreta', registro: null, _color: 'verde (DO15)' },
+    },
+  },
+  alarma: { fn: 'discreta', registro: null, origen: 'cnc', mapa: { 1: 'Baliza roja: alarma del control' } },
+};
+
 function cargarConfig(ruta) {
   const cfg = JSON.parse(fs.readFileSync(ruta, 'utf8'));
   if ((cfg.adaptador || 'modbus-tcp') === 'modbus-tcp') {
@@ -287,7 +325,8 @@ async function main() {
   const args = process.argv.slice(2);
 
   if (args.includes('--ejemplo')) {
-    console.log(JSON.stringify(args.includes('contactos') ? EJEMPLO_CONTACTOS : EJEMPLO, null, 2));
+    const cual = args.includes('baliza') ? EJEMPLO_BALIZA : args.includes('contactos') ? EJEMPLO_CONTACTOS : EJEMPLO;
+    console.log(JSON.stringify(cual, null, 2));
     return;
   }
 
@@ -297,6 +336,7 @@ async function main() {
       'Uso:\n' +
       '  node scripts/puente-maquina.js --ejemplo > puente-maquina.json\n' +
       '  node scripts/puente-maquina.js --ejemplo contactos > puente-maquina.json\n' +
+      '  node scripts/puente-maquina.js --ejemplo baliza > puente-maquina.json\n' +
       '  node scripts/puente-maquina.js puente-maquina.json\n' +
       '  node scripts/puente-maquina.js puente-maquina.json --leer 0 40\n'
     );

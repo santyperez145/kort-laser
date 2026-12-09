@@ -10,7 +10,9 @@ averiguar. **Todo es de sólo lectura**: nada de lo que está acá le manda
 |---|---|---|
 | Fuente láser | MAX Photonics, serie MFSC (CW), 3 kW | 🟢 lo dijo Santiago |
 | Software del control | CutAhead 2.0 | 🟢 lo dijo Santiago |
-| Placa / controlador | Probablemente Raytools (CutAhead es de Raytools; sus controles son XC3000S, XC3000, AX3000T, por EtherCAT o pulso-dirección) | 🟡 a confirmar en la máquina |
+| Control | **Raytools XC3000S** (EtherCAT), HMI 2.4.2, NC 1.32 | 🟢 captura de "Acerca de" de CutAhead |
+| PC del control | Windows 10 Pro 64 bits, i5-4590, 8 GB | 🟢 misma captura |
+| Modelo exacto de la fuente y cableado | — | 🔴 faltan fotos |
 
 ### Fuente MAX MFSC 3000-4000 W (manual del fabricante)
 
@@ -23,41 +25,49 @@ averiguar. **Todo es de sólo lectura**: nada de lo que está acá le manda
 - Alarmas que informa: PD, caudal del chiller, sobretemperatura,
   sobrecorriente, QBH, parada de emergencia, error de RS232 (pág. 35).
 
-### CutAhead / Raytools
+### Raytools XC3000S (manual de puesta en marcha)
 
-No encontramos documentación pública de una interfaz de datos (ni Modbus, ni
-OPC UA, ni MTConnect, ni API). Los controles Raytools sí exportan el registro
-de alarmas a archivo. Sin confirmar el modelo de control no se puede decir más.
+- Una PC industrial con CutAhead (instalado por defecto en `C:/HMI`, §3.2.1)
+  habla por EtherCAT con la placa de E/S EDS3000 y los servos (§2.2.1).
+- **La fuente MAX va por señales discretas, no por red** (§2.5.1 y §7.6.7):
+  potencia por analógica 0-10 V (AO3) + PWM, habilitación (DO4), obturador
+  (DO9), reset (DO10) y la **alarma de la fuente entra al control por DI20**.
+  O sea: la salida de falla de la fuente ya está cableada al control.
+- **Baliza de tres colores** (§7.6.12): rojo DO13, amarillo DO14, verde DO15
+  (por defecto; el mapa de colores a estados se configura en el control).
+- No documenta Modbus, OPC UA, MTConnect, MES ni API. La licencia usa una
+  app en la nube del fabricante, pero no ofrece datos de producción.
+- El manual de usuario no indica dónde guarda estadísticas ni historial de
+  alarmas: hay que mirar la carpeta `C:/HMI` en la PC.
 
-## Tres caminos, del más seguro al que más dice
+## Caminos, del más seguro al que más dice
 
-1. **Contactos secos de la fuente → módulo de entradas digitales Modbus TCP.**
-   Ya está implementado (`node scripts/puente-maquina.js --ejemplo contactos`).
-   Da: emitiendo sí/no y falla sí/no, con hora. Alcanza para horas de haz,
-   tiempo ocioso y alarmas de la fuente. Es sólo lectura **por construcción
-   eléctrica**. ⚠️ Lo cablea un electricista, sin tensión, después de
-   confirmar los pines, si el contacto es NA o NC, y si el control ya usa esa
-   salida.
-2. **Ethernet de la fuente.** Daría potencia, temperatura y horas. Hace falta
-   el documento de protocolo de MAX (pedirlo al vendedor de la máquina o a
-   MAX) y confirmar que leer no interfiere con el control. Sin protocolo
-   escrito, **no se adivina**.
-3. **Archivos de CutAhead.** Si el control guarda registros de alarmas o de
-   trabajos en la PC de la máquina, la pasarela podría leerlos sin tocar
-   nada. Depende de qué archivos existan.
+1. **La baliza → módulo de entradas digitales Modbus TCP.** ⭐ Recomendado
+   para empezar. Tres entradas aisladas de 24 V en paralelo con las lámparas
+   roja, amarilla y verde. Da el estado de la máquina (produciendo, en pausa,
+   en alarma, en espera) con hora, sin tocar el control ni la fuente.
+   Implementado: `node scripts/puente-maquina.js --ejemplo baliza`.
+   ⚠️ Antes de confiar: mirar qué color prende el control en cada situación.
+   Lo cablea un electricista, sin tensión.
+2. **Contactos de la fuente → el mismo módulo.** Suma "la fuente está
+   emitiendo / en falla". La salida de falla ya entra al control por DI20:
+   leerla en paralelo es posible pero lo tiene que evaluar el electricista.
+   Implementado: `--ejemplo contactos`.
+3. **Archivos de CutAhead en `C:/HMI`.** Si guarda registros de alarmas o de
+   trabajos, la pasarela podría leerlos (sólo leer) desde la misma PC o por
+   una carpeta compartida. Depende de qué archivos haya.
+4. **Ethernet de la fuente.** Potencia, temperatura y horas. Hace falta el
+   documento de protocolo de MAX y confirmar que no interfiere. Sin protocolo
+   escrito, no se adivina.
 
-## Qué mirar en la máquina (para Santiago)
+## Qué falta mirar en la máquina (para Santiago)
 
-Con fotos alcanza:
+Ya está: el control (XC3000S) y la PC. Falta, con fotos:
 
-1. **La caja del control** (dentro del gabinete eléctrico o detrás de la PC):
-   la etiqueta con marca y modelo (por ejemplo `XC3000S`).
-2. **CutAhead → menú Ayuda / Acerca de**: versión exacta y, si lo dice, el
-   modelo de control.
-3. **La etiqueta de la fuente MAX**: modelo exacto (por ejemplo
-   `MFSC-3000X`) y versión.
-4. **El panel trasero de la fuente**: qué cables están conectados al puerto
-   ETHERNET, al RS232 y al conector CTRL, y a dónde van.
-5. **La PC de la máquina**: si tiene un puerto de red libre o está en la red
-   del taller.
-6. Si se puede, la carpeta donde CutAhead guarda registros (`log`, `alarm`).
+1. **La baliza** y, si se puede, a qué bornes llegan sus cables dentro del
+   gabinete.
+2. **La etiqueta de la fuente MAX** (modelo exacto).
+3. **El panel trasero de la fuente**: qué cables van al ETHERNET, al RS232 y
+   al CTRL.
+4. **Una captura de la carpeta `C:/HMI`** en la PC del control (sólo mirar,
+   sin abrir ni mover nada): para ver si hay registros de alarmas o trabajos.
