@@ -4,7 +4,7 @@ import { Check, ClipboardCheck, Factory, Layers3, Plus, TriangleAlert, Wrench, X
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { usarEstado } from '@/lib/estado';
-import { ESTADOS_OT, fecha } from '@/lib/formato';
+import { ESTADOS_OT, fecha, money, pct } from '@/lib/formato';
 import { Panel, PanelCab, PanelCuerpo, PanelTitulo, Vacio } from '@/componentes/ui/panel';
 import { Boton } from '@/componentes/ui/boton';
 import { Insignia, InsigniaEstado } from '@/componentes/ui/insignia';
@@ -13,6 +13,10 @@ import { VisorNesting } from '@/componentes/visores/VisorNesting';
 import { Campo, Entrada, Selector, Opcion } from '@/componentes/ui/campos';
 import { resumenTaller, retazoSeguroDePrograma } from '@core/produccion.js';
 import { ACCIONES_NO_CONFORMIDAD, CAUSAS_NO_CONFORMIDAD, resumenCalidad } from '@core/calidad.js';
+import { costoRealDeOrden, tasasDeHoy } from '@core/costo-real.js';
+import { calcularCostoHoraMaquina, calcularEstructura } from '@core/costos.js';
+import { DEFAULT_MACHINE, DEFAULT_PLEGADORA } from '@core/cutting.js';
+import { DEFAULT_GUILLOTINA } from '@core/guillotina.js';
 
 const FLUJO = ['pendiente', 'material', 'corte', 'plegado', 'terminado', 'entregado'];
 
@@ -188,6 +192,87 @@ function Calidad({ orden, guardarEvento }) {
   </PanelCuerpo></Panel>;
 }
 
+const FUENTE = { medido:['verde','medido'], telemetria:['verde','telemetría'], derivado:['amarillo','derivado'], 'sin-dato':['gris','sin dato'] };
+const minutos = (s) => (typeof s === 'number' && isFinite(s) ? String(Math.round(s / 60 * 10) / 10) : '');
+
+/* Previsto vs real. Dos desvíos separados a propósito: consumo (más chapa o
+   más horas, a precios de cuando se aprobó) y precio (lo mismo, a precios de
+   hoy). Mezclarlos haría pasar la inflación por ineficiencia del taller. */
+function CostoReal({ orden, guardar }) {
+  const config = usarEstado((s) => s.config);
+  const materiales = usarEstado((s) => s.materiales);
+  const maquinas = usarEstado((s) => s.maquinas);
+  const sim = config?.comercial?.simbolo || '$';
+  const hoy = useMemo(() => {
+    if (!config) return null;
+    const estructura = calcularEstructura(config.estructura);
+    const m = (tipo, def) => maquinas.find((x) => x.tipo === tipo) || def;
+    return tasasDeHoy({ materiales, config,
+      costoHoraLaser: calcularCostoHoraMaquina(m('laser', DEFAULT_MACHINE), estructura).total,
+      costoHoraPlegadora: calcularCostoHoraMaquina(m('plegadora', DEFAULT_PLEGADORA), estructura).total,
+      costoHoraGuillotina: calcularCostoHoraMaquina(m('guillotina', DEFAULT_GUILLOTINA), estructura).total });
+  }, [config, materiales, maquinas]);
+  const r = useMemo(() => costoRealDeOrden(orden, { materiales, hoy }), [orden, materiales, hoy]);
+  const real = orden.real || {};
+  const [f, setF] = useState(null);
+  useEffect(() => { setF({
+    corte: minutos(real.porProceso?.corte), plegado: minutos(real.porProceso?.plegado), manual: minutos(real.porProceso?.manual),
+    externos: (real.externos || []).map((x) => `${x.concepto}: ${x.monto}`).join('\n'), sinExternos: real.sinExternos === true,
+  }); }, [orden.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!f) return null;
+  const hay = (k) => r.rubros.some((x) => x.clave === k);
+  const enviar = () => {
+    const porProceso = {};
+    for (const k of ['corte', 'plegado', 'manual']) {
+      const v = Number(String(f[k]).replace(',', '.'));
+      if (String(f[k]).trim() !== '' && v >= 0) porProceso[k] = Math.round(v * 60);
+    }
+    const externos = [];
+    for (const linea of f.externos.split('\n').map((x) => x.trim()).filter(Boolean)) {
+      const m = linea.match(/^(.*?)[:=]\s*\$?\s*([\d.,]+)\s*$/);
+      if (!m) return toast.error(`No entiendo "${linea}". Escribí "concepto: monto".`);
+      externos.push({ concepto: m[1].trim(), monto: Number(m[2].replace(/\./g, '').replace(',', '.')) });
+    }
+    const total = Object.values(porProceso).reduce((a, x) => a + x, 0);
+    guardar({ real: { ...real, porProceso, externos, sinExternos: f.sinExternos,
+      // El total sigue alimentando la calibración: si se cargó el desglose,
+      // manda el desglose.
+      segundos: total > 0 ? total : real.segundos, fecha: real.fecha || new Date().toISOString() } });
+  };
+  const cel = (v) => v == null ? <span className="text-tenue">—</span> : money(v, sim, 0);
+  const desvio = (v, p) => v == null ? <span className="text-tenue">—</span>
+    : <span className={v > 0.5 ? 'text-peligro-500' : v < -0.5 ? 'text-chapa-500' : ''}>{v > 0 ? '+' : ''}{money(v, sim, 0)}{p != null ? ` (${p > 0 ? '+' : ''}${pct(p, 0)})` : ''}</span>;
+  return <Panel><PanelCab><PanelTitulo>Previsto vs real</PanelTitulo></PanelCab><PanelCuerpo className="space-y-3">
+    {r.modo === 'parcial' ? <Aviso nivel="info">Esta OT se aprobó antes de guardar el costo previsto por rubro: sólo se pueden comparar las horas ({(r.previsto.horas).toFixed(1)} h previstas{r.horasReales ? ` contra ${r.horasReales.toFixed(1)} h reales` : ''}).</Aviso> : <>
+    <div className="overflow-x-auto"><table className="w-full text-xs tabular">
+      <thead><tr className="text-left text-tenue"><th className="py-1">Rubro</th><th>Previsto</th><th>Real (precio aprobado)</th><th>Desvío consumo</th><th>Desvío precio</th><th>Fuente</th></tr></thead>
+      <tbody>{r.rubros.map((x) => <tr key={x.clave} className="border-t border-borde" title={x.detalle}>
+        <td className="py-1.5 font-semibold">{x.nombre}</td><td>{cel(x.previsto)}</td><td>{cel(x.real)}</td>
+        <td>{desvio(x.desvioConsumo, x.desvioPct)}</td><td>{desvio(x.desvioPrecio)}</td>
+        <td><Insignia tono={FUENTE[x.fuente]?.[0]}>{FUENTE[x.fuente]?.[1]}</Insignia></td></tr>)}</tbody>
+    </table></div>
+    {r.real ? <div className="grid gap-2 sm:grid-cols-3 text-sm">
+      <div className="rounded-lg bg-panel-alto p-2"><div className="text-[11px] text-tenue">Utilidad prevista → real</div><b>{money(r.previsto.utilidad, sim, 0)} → {money(r.real.utilidad, sim, 0)}</b></div>
+      <div className="rounded-lg bg-panel-alto p-2"><div className="text-[11px] text-tenue">Utilidad por hora de máquina</div><b>{r.previsto.utilidadPorHora != null ? money(r.previsto.utilidadPorHora, sim, 0) : '—'} → {r.real.utilidadPorHora != null ? money(r.real.utilidadPorHora, sim, 0) : '—'}</b></div>
+      <div className="rounded-lg bg-panel-alto p-2"><div className="text-[11px] text-tenue">Consumo / precio</div><b>{desvio(r.real.desvioConsumo)} · {desvio(r.real.desvioPrecio)}</b></div>
+    </div> : <Aviso nivel="aviso">Incompleto: el total real no se muestra hasta tener todos los rubros. {r.faltan.join(' ')}</Aviso>}
+    </>}
+    <div className="grid gap-2 sm:grid-cols-3">
+      <Campo etiqueta="Corte real"><Entrada unidad="min" inputMode="decimal" value={f.corte} onChange={(e)=>setF({...f, corte:e.target.value})}/></Campo>
+      {hay('plegado') && <Campo etiqueta="Plegado real"><Entrada unidad="min" inputMode="decimal" value={f.plegado} onChange={(e)=>setF({...f, plegado:e.target.value})}/></Campo>}
+      {hay('manual') && <Campo etiqueta="Repaso manual real"><Entrada unidad="min" inputMode="decimal" value={f.manual} onChange={(e)=>setF({...f, manual:e.target.value})}/></Campo>}
+    </div>
+    <Campo etiqueta="Pagado afuera (uno por línea)" ayuda='Ej.: "Galvanizado: 85000". Se toma a precio del día.'>
+      <textarea className="w-full rounded-lg border border-borde bg-panel p-2 text-xs" rows={2} value={f.externos} onChange={(e)=>setF({...f, externos:e.target.value})}/>
+    </Campo>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={f.sinExternos} onChange={(e)=>setF({...f, sinExternos:e.target.checked})}/> No hubo gastos afuera</label>
+      <Boton tam="sm" tono="corte" onClick={enviar}><Check/> Guardar real</Boton>
+    </div>
+    <p className="text-[11px] text-tenue">El material sale de las chapas confirmadas en el corte; el gas se deriva del tiempo real de corte.</p>
+  </PanelCuerpo></Panel>;
+}
+
 export function VistaProduccion() {
   const qc = useQueryClient();
   const recargarCalibracion = usarEstado((s) => s.recargarCalibracion);
@@ -222,6 +307,7 @@ export function VistaProduccion() {
       {resumenTaller(orden).reposiciones > 0 && <Aviso nivel="aviso"><TriangleAlert className="inline size-4"/> Hay {resumenTaller(orden).reposiciones} pieza(s) rechazadas. La cola de recorte se mantiene hasta reclasificarlas.</Aviso>}
       <Plegados orden={orden} guardarEvento={evento}/>
       <Calidad orden={orden} guardarEvento={eventoCalidad}/>
+      {['terminado','entregado'].includes(orden.estado) && <CostoReal orden={orden} guardar={(cuerpo)=>mut.mutate({ ruta:`ordenes/${orden.id}`, cuerpo })}/>}
     </main> : <Vacio icono={<Factory/>} titulo="No hay una OT para mostrar"/>}
   </div>;
 }

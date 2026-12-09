@@ -850,7 +850,7 @@ los validadores determinísticos deciden si una geometría es cotizable/cortable
 - 📋 Seguimiento de presupuestos, tareas y reajuste por vigencia.
 - 📋 Compras, recepción, proveedores, lotes y costo puesto en La Rioja.
 - 📋 Remitos, embalaje y enlace con facturación ARCA cuando se justifique.
-- 📋 Costeo real completo por OT: material, máquina, mano de obra y externos.
+- 🟡 Costeo real por OT: material (chapas confirmadas), máquina, plegado, repaso y externos, con desvío de consumo y de precio separados. Falta: tiempo de corte desde la telemetría y un reporte de cartera de "trabajos que perdieron plata".
 - 📋 QMS, mantenimiento, calibraciones y trazabilidad documental.
 - 📋 Roles/permisos cuando haya terminales de taller o acceso externo.
 

@@ -19,7 +19,7 @@ npm install        # sólo la primera vez
 npm run build      # compila la interfaz a web-dist/  (hace falta tras tocar app/)
 npm start          # arranca en http://localhost:4321
 npm run dev        # servidor + Vite con recarga en vivo (front en :5173)
-npm test           # 293 verificaciones del núcleo (ejecutado 2026-08-14)
+npm test           # 466 verificaciones del núcleo (ejecutado 2026-12-09)
 ```
 
 En Windows, `INICIAR.bat` hace todo con doble clic: instala si falta, compila
@@ -282,6 +282,23 @@ vacío.
 ⚠️ Sin `_precioKgMaterial` (presupuestos anteriores al cambio) se muestra
 **"—", no "0 %"**. Un guión dice "no se puede saber"; un cero miente para el
 lado tranquilizador.
+
+## Costo real por OT: consumo y precio, separados
+
+`src/core/costo-real.js`. El presupuesto guarda `costoPrevisto` (foto por
+ítem y rubro, CON las tasas: $/kg, $/m³ de gas, $/h de cada máquina) y la OT
+la hereda al aprobar, igual que `planProduccion`.
+
+⚠️ **Dos desvíos, nunca uno.** Cantidades reales × tasas congeladas = desvío
+de CONSUMO (eficiencia). Mismas cantidades × tasas de hoy = desvío de PRECIO
+(inflación). Mezclados, un mes de inflación parece un taller que trabaja mal.
+Lo decidió Santiago.
+
+⚠️ **Un rubro sin dato es "—", nunca el previsto.** Rellenar daría desvío cero.
+El material sale de las chapas físicas confirmadas (la del cliente cuenta 0;
+la franja devuelta al stock descuenta). El gas se DERIVA del tiempo real de
+corte y se marca así. Un total suelto de minutos con corte Y plegado no se
+reparte: proporcional a lo previsto daría desvíos iguales por construcción.
 
 ## Un taller no vende chapa: vende horas de máquina
 
