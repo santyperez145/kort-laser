@@ -83,7 +83,7 @@ import { diametroPunto, sangria, revisarCabezal, fichaOptica } from '../src/core
 import { planificarMicroUniones, aplicarMicroUniones, anchoMicroUnion } from '../src/core/micro-uniones.js';
 import { planReposicion, requerimientosDeCotizacion } from '../src/core/reposicion.js';
 import { normalizarMuestra, resumirTelemetria, serieTelemetria, recorridoCabezal } from '../src/core/telemetria.js';
-import { decodificar, anchoDe, armarMuestra, vaciarCola } from '../scripts/puente-maquina.js';
+import { decodificar, anchoDe, armarMuestra, vaciarCola, EJEMPLO_BALIZA } from '../scripts/puente-maquina.js';
 import { crearAdaptador } from '../scripts/pasarela/adaptadores/index.js';
 import { FUNCION as MODBUS_FUNCION, textoAlarma, leerValor } from '../scripts/pasarela/adaptadores/modbus-tcp.js';
 import { ColaPersistente } from '../scripts/pasarela/cola.js';
@@ -7374,6 +7374,37 @@ await testAsync('contactos secos de la fuente: falla NC invertida, y la falla le
     entradas[0] = 1; entradas[1] = 0;
     assert.equal((await ad.leer())._estado, 'inactiva');
     assert.ok(vistos.every((fn) => fn === 2), 'sólo se pidió leer entradas');
+  } finally {
+    ad.cerrar();
+    await new Promise((ok) => servidor.close(ok));
+  }
+});
+
+await testAsync('la baliza del XC3000S da el estado: rojo le gana a todo, apagada es inactiva', async () => {
+  // Entradas 0, 1, 2 = rojo, amarillo, verde, en paralelo con las lámparas.
+  const entradas = [0, 0, 1];
+  const { servidor, vistos, puerto } = await moduloEntradas(entradas);
+  const cfg = structuredClone(EJEMPLO_BALIZA);
+  cfg.modbus = { host: '127.0.0.1', puerto, timeoutMs: 1000 };
+  cfg.estado.contactos.alarma.registro = 0;
+  cfg.estado.contactos.pausada.registro = 1;
+  cfg.estado.contactos.produciendo.registro = 2;
+  cfg.alarma.registro = 0;
+  const ad = crearAdaptador(cfg);
+  try {
+    await ad.conectar();
+    assert.equal((await ad.leer())._estado, 'produciendo');
+    entradas[1] = 1; entradas[2] = 0;
+    assert.equal((await ad.leer())._estado, 'pausada');
+    entradas[0] = 1; entradas[2] = 1;
+    const v = await ad.leer();
+    assert.equal(v._estado, 'alarma', 'con rojo y verde a la vez, manda el rojo');
+    const m = armarMuestra(v, cfg);
+    assert.equal(m.alarma, 'Baliza roja: alarma del control');
+    assert.equal(m.laser, null, 'la baliza no sabe nada de la fuente: no se inventa un bloque láser');
+    entradas.fill(0);
+    assert.equal((await ad.leer())._estado, 'inactiva');
+    assert.ok(vistos.every((fn) => fn === 2));
   } finally {
     ad.cerrar();
     await new Promise((ok) => servidor.close(ok));

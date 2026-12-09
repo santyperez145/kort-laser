@@ -845,8 +845,9 @@ confirmados.
 - **Contactos secos**: la pasarela lee también funciones 1 y 2 (bits, sólo
   lectura) y `bit` dentro de un registro, con `invertido` para contactos NC.
   `estado.contactos` arma el estado (alarma > pausada > produciendo >
-  preparando); si un contacto no se lee, el estado NO se decide. Qué se sabe
-  de la máquina real (MAX MFSC + CutAhead 2.0) está en
+  preparando); si un contacto no se lee, el estado NO se decide.
+  `--ejemplo baliza` lee la baliza de tres colores del XC3000S en paralelo. Qué se sabe
+  de la máquina real (MAX MFSC + Raytools XC3000S con CutAhead 2.0) está en
   `docs/CONEXION_MAQUINA.md`.
 - **El lote no se rechaza entero por una muestra inválida**: si se rechazara,
   la pasarela reintentaría la misma basura para siempre.
