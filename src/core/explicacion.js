@@ -188,6 +188,14 @@ export function explicarItem(r, ctx = {}) {
         'Menor que la de tabla: la máquina frena en cada esquina y en los agujeros chicos. Esa diferencia es la que casi ningún cotizador modela.'
       ),
       paso('Recorrido total', `${num((co.longitudTotal ?? 0) / 1000, 2)} m de corte · ${co.piercingsTotal ?? 0} perforaciones`),
+      r.lineaComun?.aplicada
+        ? paso(
+            'Línea común',
+            `${num(r.lineaComun.largoCompartidoMM / 1000, 2)} m cortados una sola vez · −${tiempo(r.lineaComun.ahorroSegundos)}`,
+            null,
+            'Ya descontado del recorrido. Se descuenta a la velocidad de tabla y no a la media: el ahorro real es igual o mayor, nunca menor. Las perforaciones no se descuentan.'
+          )
+        : null,
       paso('Tiempo de producción', tiempo(co.tProduccion), null, `Para las ${n} piezas del lote.`),
       paso(
         'Costo de la hora de máquina',
@@ -205,7 +213,7 @@ export function explicarItem(r, ctx = {}) {
         'La potencia eléctrica contratada NO está acá: es un costo fijo mensual que se paga se use o no la máquina, y va en estructura repartida por hora productiva.'
       ),
       paso('Costo de producción', `${tiempo(co.tProduccion)} × ${money(c.costoHoraLaser)}/h = ${money(c.corte)}`, c.corte),
-    ],
+    ].filter(Boolean),
   });
 
   /* ── Puesta a punto ────────────────────────────────────────────────── */

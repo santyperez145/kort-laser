@@ -41,7 +41,7 @@ import { rectanguloEnHueco, huecosDe, aprovecharHuecos } from '../src/core/hueco
 import { DEFAULT_GUILLOTINA, esRectangularPelada, puedeGuillotinarse, tiempoGuillotina, espesorMaximoGuillotina } from '../src/core/guillotina.js';
 import { panelDecorativo, MOTIVOS, PATRONES, ligamentoMinimo, tamanioParaGrilla } from '../src/core/decorativo.js';
 import { catalogo, variantes, resumenCatalogo, paramsDeVariante } from '../src/core/variantes.js';
-import { generarDXF } from '../src/core/dxf-write.js';
+import { generarDXF, generarDXFNesting } from '../src/core/dxf-write.js';
 import { leerDXF } from '../src/core/dxf-read.js';
 import { cotizarItem, cotizarPresupuesto, planificarNesting, DEFAULT_CONFIG, redondear, descuentoPorCantidad } from '../src/core/pricing.js';
 import { construir, PIEZAS, paramsPorDefecto, getPieza } from '../src/core/library.js';
@@ -49,7 +49,7 @@ import { revisarDatos, SETUP_PROGRAMA_REF, CARGA_CHAPA_REF, APROVECHAMIENTO_REF 
 import { evaluarVigencia, materialesQueSeMovieron, impactoMaterialRapido, carteraEnRiesgo, baseDeCosto, baseQueSeMovio } from '../src/core/vigencia.js';
 import { frescuraDePrecios, explicarFrescura } from '../src/core/frescura.js';
 import { rentabilidad, referenciaDelTaller, pisoDelTaller, evaluarTrabajo, ordenarPorRendimiento } from '../src/core/rentabilidad.js';
-import { detectarLineasComunes, ahorroLineaComun, explicarLineaComun, evaluarLineaComun } from '../src/core/linea-comun.js';
+import { detectarLineasComunes, ahorroLineaComun, explicarLineaComun, evaluarLineaComun, contornoRectangular, ahorroDeCorte } from '../src/core/linea-comun.js';
 import { costoConsumiblesHora, estadoConsumiblesPorHoras, revisarConsumiblesHora, CONSUMIBLES_LASER } from '../src/core/consumibles.js';
 import {
   asignacionesRetazoDeItems,
@@ -2151,6 +2151,105 @@ test('evaluar funciona aunque el nesting normal sea por forma real', () => {
     { separacion: 5, margen: 10, formaReal: true });
   assert.ok(e, 'con formaReal:true tambien tiene que encontrar la oportunidad');
   assert.ok(e.largoCompartido > 1000, `solo ${e.largoCompartido} mm compartidos`);
+});
+
+/* ================================================================== */
+
+grupo('Linea comun aplicada al precio');
+
+const placaLC = (extra = {}) => ({
+  nombre: 'Placa', materialId: 'acero-sae1010', espesor: 3, cantidad: 40,
+  shape: makeShape(rect(0, 0, 300, 200), [circle(150, 100, 20)]), ...extra,
+});
+
+test('sin pedirla, el precio queda exactamente como estaba', () => {
+  const a = cotizarItem(placaLC(), CTX);
+  const b = cotizarItem(placaLC({ lineaComun: false }), CTX);
+  assert.equal(a.precio.neto, b.precio.neto);
+  assert.equal(a.lineaComun, null, 'sin pedirla no se informa nada');
+});
+
+test('pedida en rectangulos: descuenta el tramo compartido una sola vez', () => {
+  const a = cotizarItem(placaLC(), CTX);
+  const b = cotizarItem(placaLC({ lineaComun: true }), CTX);
+  assert.ok(b.lineaComun.aplicada, b.lineaComun.motivo);
+  const lc = b.lineaComun;
+  cerca(a.corte.longitudTotal - b.corte.longitudTotal, lc.largoCompartidoMM, 1e-6,
+    'el recorrido baja exactamente lo compartido, no el doble');
+  cerca(a.corte.tProduccion - b.corte.tProduccion, lc.ahorroSegundos, 1e-6);
+  assert.ok(b.costos.corte < a.costos.corte && b.costos.gas < a.costos.gas);
+  assert.equal(b.corte.piercingsTotal, a.corte.piercingsTotal, 'las perforaciones no se descuentan');
+  assert.ok(b.nesting.chapas <= a.nesting.chapas, 'pegadas nunca necesitan mas chapas');
+  assert.ok(b.nesting.lineaComun.separacion > 0, 'la separacion es la sangria, no cero');
+});
+
+test('el descuento va a la velocidad de tabla: es un piso del ahorro real', () => {
+  const b = cotizarItem(placaLC({ lineaComun: true }), CTX);
+  const vMax = b.corte.vNominal / 60;
+  const tMinimo = b.lineaComun.largoCompartidoMM / vMax / (DEFAULT_MACHINE.eficiencia || 1);
+  cerca(b.lineaComun.ahorroSegundos, tMinimo, 1e-6);
+  // Y nunca mas que lo que costaria a la velocidad media de la pieza
+  const vMedia = b.corte.vMediaEfectiva / 60;
+  assert.ok(b.lineaComun.ahorroSegundos <= b.lineaComun.largoCompartidoMM / vMedia / (DEFAULT_MACHINE.eficiencia || 1) + 1e-9);
+});
+
+test('el tope de la mitad del recorrido actua', () => {
+  const corte = { vNominal: 6000, longitudTotal: 1000, gasCaudal: 10 };
+  const a = ahorroDeCorte(5000, corte, { eficiencia: 1 });
+  assert.equal(a.largoMM, 500);
+  cerca(a.segundos, 500 / 100, 1e-9);
+});
+
+test('una esquina redondeada no es linea comun, y lo dice', () => {
+  const b = cotizarItem(placaLC({ lineaComun: true, shape: makeShape(rect(0, 0, 300, 200, 10)) }), CTX);
+  const a = cotizarItem(placaLC({ shape: makeShape(rect(0, 0, 300, 200, 10)) }), CTX);
+  assert.equal(b.lineaComun.aplicada, false);
+  assert.ok(/rect/.test(b.lineaComun.motivo), b.lineaComun.motivo);
+  assert.equal(b.precio.neto, a.precio.neto, 'si no se aplica, el precio no se mueve');
+});
+
+test('los agujeros no impiden la linea comun; varias partes si', () => {
+  assert.ok(contornoRectangular(makeShape(rect(0, 0, 100, 50), [circle(50, 25, 5)])).apta);
+  const multi = makeShapeMulti([{ outer: rect(0, 0, 50, 50), holes: [] }, { outer: rect(60, 0, 50, 50), holes: [] }]);
+  assert.equal(contornoRectangular(multi).apta, false);
+});
+
+test('una sola pieza no tiene con quien compartir', () => {
+  const b = cotizarItem(placaLC({ lineaComun: true, cantidad: 1 }), CTX);
+  assert.equal(b.lineaComun.aplicada, false);
+});
+
+test('un item en linea comun no se anida con el resto del presupuesto', () => {
+  const items = [placaLC({ lineaComun: true }), placaLC({ nombre: 'Otra', cantidad: 5 }), placaLC({ nombre: 'Tercera', cantidad: 3 })];
+  const plan = planificarNesting(items, CTX);
+  assert.ok(!plan.has(0), 'el de linea comun va en su propio programa');
+  assert.ok(plan.has(1) && plan.has(2), 'los otros dos siguen compartiendo');
+});
+
+test('el DXF del nesting marca los tramos compartidos sin abrir contornos', () => {
+  const b = cotizarItem(placaLC({ lineaComun: true }), CTX);
+  const chapa = b.nesting.layout[0];
+  const con = generarDXFNesting(chapa, { p: placaLC().shape }, { lineaComun: b.nesting.lineaComun });
+  const sin = generarDXFNesting(chapa, { p: placaLC().shape });
+  const capa = (d) => (d.match(/\r\n8\r\nLINEA_COMUN\r\n/g) || []).length;
+  const det = detectarLineasComunes(chapa, { separacion: b.nesting.lineaComun.separacion });
+  assert.equal(capa(con), det.compartidos.length, 'una linea por tramo compartido');
+  assert.equal(capa(sin), 0);
+  const corte = (d) => (d.match(/\r\n8\r\nCORTE\r\n/g) || []).length;
+  assert.equal(corte(con), corte(sin), 'los contornos de corte quedan completos');
+  assert.ok(corte(con) > 0, 'tiene que haber contornos de corte');
+});
+
+test('la OT congela que el programa va en linea comun', () => {
+  const b = cotizarItem(placaLC({ lineaComun: true }), CTX);
+  const plan = crearPlanProduccion({ items: [b] }, [placaLC({ lineaComun: true })]);
+  assert.deepEqual(plan.programas[0].lineaComun, b.nesting.lineaComun);
+});
+
+test('la explicacion del corte muestra la linea comun', () => {
+  const b = cotizarItem(placaLC({ lineaComun: true }), CTX);
+  const txt = explicacionEnTexto(explicarItem(b, CTX), { incluirInterno: true });
+  assert.ok(/L[ií]nea com[uú]n/.test(txt), 'tiene que aparecer en el paso a paso');
 });
 
 /* ================================================================== */

@@ -2,6 +2,12 @@
   "_leeme": "Banco de casos. Ver tests/casos/README.md. origen 'inventado' = caso de referencia armado para el banco, NO es un trabajo real y no sirve para calibrar. origen 'real' = trabajo cotizado o cortado en KORT, con lo que se cobró y lo que tardó.",
   "casos": [
     {
+      "id": "placa-anclaje-linea-comun",
+      "origen": "inventado",
+      "descripcion": "La misma placa de anclaje 200x200 del lote de serie, 60 unidades en acero 3 mm, pedida en línea común. Fija el descuento del tramo compartido: cambia si cambia la detección, la sangría o la velocidad a la que se descuenta.",
+      "items": [{ "dxf": "placa-anclaje-200.dxf", "materialId": "acero-sae1010", "espesor": 3, "cantidad": 60, "lineaComun": true }]
+    },
+    {
       "id": "placa-anclaje-lote",
       "origen": "inventado",
       "descripcion": "Placa de anclaje 200x200 con 4 agujeros, lote de 50 en acero 6,35 mm con O2. El trabajo de serie típico de estructura.",

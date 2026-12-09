@@ -1,4 +1,24 @@
 {
+  "placa-anclaje-linea-comun": {
+    "subtotal": 368500,
+    "costo": 280282.04,
+    "utilidad": 88217.96,
+    "segundosMaquina": 1376.01,
+    "pesoKg": 55.65,
+    "chapas": 1,
+    "items": [
+      {
+        "nombre": "placa-anclaje-200",
+        "partes": 1,
+        "gas": "AIRE",
+        "largoCorteMM": 975.93,
+        "perforaciones": 5,
+        "aprovechamiento": 0.79,
+        "unitario": 6141.67,
+        "lineaComunMM": 20600
+      }
+    ]
+  },
   "placa-anclaje-lote": {
     "subtotal": 669500,
     "costo": 509207.78,

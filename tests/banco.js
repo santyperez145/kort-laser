@@ -67,6 +67,7 @@ function itemDe(def, DIR) {
     espesor: def.espesor,
     cantidad: def.cantidad,
     ...(def.gas ? { gas: def.gas } : {}),
+    ...(def.lineaComun ? { lineaComun: true } : {}),
   };
 }
 
@@ -89,6 +90,8 @@ function foto(coti, items) {
       perforaciones: it.geometria?.piercings ?? 0,
       aprovechamiento: r2(it.nesting?.aprovechamiento ?? 0),
       unitario: r2(it.precio?.unitario ?? 0),
+      // Sólo aparece si el ítem la pidió, para no mover la foto de los demás
+      ...(it.lineaComun?.aplicada ? { lineaComunMM: r2(it.lineaComun.largoCompartidoMM) } : {}),
     })),
   };
 }

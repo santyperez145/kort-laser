@@ -11,6 +11,7 @@
  */
 
 import { TAU, deg, partesDe, pathBBox, pointInPath } from './geometry.js';
+import { detectarLineasComunes } from './linea-comun.js';
 
 export const CAPAS = {
   CORTE: { nombre: 'CORTE', color: 7 },
@@ -20,6 +21,10 @@ export const CAPAS = {
   COTAS: { nombre: 'COTAS', color: 3 },
   TEXTO: { nombre: 'TEXTO', color: 2 },
   AUXILIAR: { nombre: 'AUXILIAR', color: 8 },
+  // Informativa: marca los tramos que el CAM puede cortar una sola vez. Los
+  // contornos siguen completos en CORTE, así que un CAM que no la use corta
+  // dos veces el mismo lugar y las medidas salen igual de bien.
+  LINEA_COMUN: { nombre: 'LINEA_COMUN', color: 6 },
 };
 
 class DxfBuilder {
@@ -274,6 +279,7 @@ export function generarDXF(shapes, opts = {}) {
     if (lp.label) entText(b, CAPAS.PLEGADO.nombre, lp.x1 + 2, lp.y1 + 2, 3, lp.label);
   }
   for (const g of opts.grabados || []) writePath(b, CAPAS.GRABADO.nombre, g);
+  for (const l of opts.lineasComunes || []) entLine(b, CAPAS.LINEA_COMUN.nombre, l.x1, l.y1, l.x2, l.y2);
   for (const t of opts.textos || []) entText(b, CAPAS.TEXTO.nombre, t.x, t.y, t.h || 5, t.txt, t.rot || 0);
 
   if (opts.titulo) {
@@ -296,12 +302,26 @@ export function generarDXFNesting(chapaLayout, shapesById, opts = {}) {
     const shape = p.rot ? rotar90(base) : base;
     items.push({ shape, dx: p.x, dy: p.y });
   }
-  return generarDXF(items, {
+  /* Línea común: los contornos NO se recortan ni se fusionan. Entregar
+     contornos abiertos obligaría a que el CAM los entienda, y uno que no los
+     entienda cortaría piezas sin cerrar. Se dejan cerrados, a una sangría de
+     distancia, y el tramo compartido va aparte en su capa para que el
+     programador aplique la función de línea común de su CAM. */
+  const lineasComunes = [];
+  if (opts.lineaComun) {
+    const det = detectarLineasComunes(chapaLayout, { separacion: opts.lineaComun.separacion });
+    lineasComunes.push(...det.compartidos);
+  }
+  const dxf = generarDXF(items, {
     ...opts,
     marco: { w: chapaLayout.w, h: chapaLayout.h },
     titulo: opts.titulo || `KORT - Chapa ${chapaLayout.indice} - ${chapaLayout.w}x${chapaLayout.h} mm`,
-    subtitulo: `Aprovechamiento ${(chapaLayout.aprovechamiento * 100).toFixed(1)} % - ${chapaLayout.piezas.length} piezas`,
+    subtitulo:
+      `Aprovechamiento ${(chapaLayout.aprovechamiento * 100).toFixed(1)} % - ${chapaLayout.piezas.length} piezas` +
+      (lineasComunes.length ? ` - Linea comun: ${lineasComunes.length} tramos (capa LINEA_COMUN)` : ''),
+    lineasComunes,
   });
+  return dxf;
 }
 
 function rotar90(shape) {

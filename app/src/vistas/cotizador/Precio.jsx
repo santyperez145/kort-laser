@@ -320,6 +320,12 @@ export function Precio() {
               <Dato etiqueta="Producción del lote" valor={fmtTiempo(r.corte.tProduccion)} />
               <Dato etiqueta="Puesta a punto y carga" valor={fmtTiempo(r.costos.tPreparacion)} />
               <Dato etiqueta="Máquina ocupada (total)" valor={fmtTiempo(r.corte.tTotal)} />
+              {r.lineaComun?.aplicada ? (
+                <Dato
+                  etiqueta="Línea común"
+                  valor={`${num(r.lineaComun.largoCompartidoMM / 1000, 2)} m una sola vez · −${fmtTiempo(r.lineaComun.ahorroSegundos)} · separación ${num(r.lineaComun.separacionMM, 2)} mm`}
+                />
+              ) : null}
               {r.microUniones?.activa ? (
                 <Dato
                   etiqueta="Micro-uniones"
