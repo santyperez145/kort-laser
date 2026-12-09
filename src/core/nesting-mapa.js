@@ -171,7 +171,7 @@ export function anidarPorMapa(items, chapa, opts = {}) {
     const base = esMultiParte(it.shape)
       ? rectanguloDe(shapeBBox(it.shape))
       : flattenPath(it.shape.outer, Math.min(0.4, res / 4));
-    const giros = it.rotable === false ? [0] : (opts.rotacionesPorItem?.[it.id] || [0, 90, 180, 270]);
+    const giros = it.rotable === false ? [0] : (it.giros?.length ? it.giros : (opts.rotacionesPorItem?.[it.id] || [0, 90, 180, 270]));
     const rots = giros.map((g) => {
       const pts = rotar(base, g);
       return { grados: g, pts, m: mascara(pts, res, holgura) };

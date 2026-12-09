@@ -237,6 +237,29 @@ export function Parametros() {
           </Selector>
         </Campo>
 
+        {/* Sentido de laminado: limita los giros del anidado. Libre por
+            defecto, porque girar es lo que hace que entren más piezas. */}
+        <Campo
+          etiqueta="Sentido de laminado"
+          ayuda={
+            r?.laminado?.aviso
+              ? r.laminado.aviso
+              : r?.laminado?.sentido
+                ? `Se anida con el eje ${r.laminado.sentido.toUpperCase()} del dibujo a lo largo de la chapa${r.laminado.porPliegues ? ', atravesado a los pliegues' : ''}: sólo gira 180°.`
+                : 'Las piezas pueden girar para que entren más. Fijalo en inox satinado o si el pliegue tiene que ir atravesado al grano.'
+          }
+        >
+          <Selector
+            valor={item.laminado || 'libre'}
+            alCambiar={(v) => actualizarItem(sel, { laminado: v === 'libre' ? null : v })}
+          >
+            <Opcion valor="libre" detalle="gira lo que haga falta">Libre</Opcion>
+            <Opcion valor="x" detalle="el ancho del dibujo a lo largo de la chapa">X a lo largo</Opcion>
+            <Opcion valor="y" detalle="el alto del dibujo a lo largo de la chapa">Y a lo largo</Opcion>
+            <Opcion valor="pliegues" detalle="grano atravesado a los pliegues">Según pliegues</Opcion>
+          </Selector>
+        </Campo>
+
         {/* Línea común: decisión de producción, apagada por defecto. Se
             descuenta del precio sólo cuando quien cotiza la pide, porque el
             taller tiene que anidar pegado de verdad para que el ahorro exista. */}

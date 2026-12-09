@@ -3938,6 +3938,119 @@ test('el mapa respeta las piezas que no se pueden girar', () => {
 });
 
 /* ================================================================== */
+grupo('Nesting: sentido de laminado');
+
+const { girosDeLaminado, laminadoPorPliegues, giroPermitido, GIROS_LAMINADO } = await import('../src/core/laminado.js');
+const CON_PLIEGUE_V = { ...makeShape(rect(0, 0, 300, 120)), pliegues: [{ x1: 150, y1: 0, x2: 150, y2: 120 }] };
+const BANDEJA_LAM = { ...makeShape(rect(0, 0, 300, 200)), pliegues: [
+  { x1: 20, y1: 0, x2: 20, y2: 200 }, { x1: 0, y1: 20, x2: 300, y2: 20 },
+] };
+
+test('los pliegues deciden el sentido: atravesado al grano, o se dice que no hay uno', () => {
+  // Pliegue vertical: el grano tiene que correr en X para atravesarlo
+  assert.equal(laminadoPorPliegues(CON_PLIEGUE_V).sentido, 'x');
+  const bandeja = girosDeLaminado({ laminado: 'pliegues' }, BANDEJA_LAM);
+  assert.equal(bandeja.giros, null);
+  assert.match(bandeja.aviso, /dos direcciones/);
+  assert.deepEqual(girosDeLaminado({ laminado: 'y' }).giros, [90, 270]);
+  assert.equal(girosDeLaminado({}).giros, null);
+  assert.equal(giroPermitido(true, GIROS_LAMINADO.y), true);
+  assert.equal(giroPermitido(false, GIROS_LAMINADO.y), false);
+  assert.equal(giroPermitido(180, GIROS_LAMINADO.x), true);
+  assert.equal(giroPermitido(90, GIROS_LAMINADO.x), false);
+});
+
+test('el motor rectangular gira TODAS las piezas cuando el grano lo pide', () => {
+  const r = nest([{ id: 'r', nombre: 'r', w: 400, h: 100, cantidad: 20, giros: GIROS_LAMINADO.y }],
+    { w: 2440, h: 1220 }, { ...OPTS_B, formaReal: false });
+  const ps = r.chapas.flatMap((c) => c.piezas);
+  assert.equal(ps.length, 20);
+  assert.ok(ps.every((p) => giroPermitido(p.rot, GIROS_LAMINADO.y)), 'todas giradas');
+  const libre = nest([{ id: 'r', nombre: 'r', w: 400, h: 100, cantidad: 20 }], { w: 2440, h: 1220 }, { ...OPTS_B, formaReal: false });
+  assert.ok(libre.chapas[0].piezas.some((p) => !giroPermitido(p.rot, GIROS_LAMINADO.y)), 'sin grano no las gira todas');
+});
+
+test('la forma real, la búsqueda y el mapa sólo usan los giros del grano', () => {
+  const items = [{ id: 't', nombre: 't', w: 300, h: 150, cantidad: 40, shape: TRAPECIO, giros: GIROS_LAMINADO.x }];
+  const fr = nest(items, CHAPA_B, { ...OPTS_B, calidad: 'maxima' });
+  assert.ok(fr.chapas.flatMap((c) => c.piezas).every((p) => giroPermitido(p.rot, GIROS_LAMINADO.x)));
+  const bus = optimizarNesting(items, CHAPA_B, OPTS_B, { intentos: 4, semilla: 3 });
+  assert.ok(bus.chapas.flatMap((c) => c.piezas).every((p) => giroPermitido(p.rot, GIROS_LAMINADO.x)));
+  const mapa = anidarPorMapa([{ ...items[0], giros: GIROS_LAMINADO.y }], CHAPA_M, OPTS_MAPA);
+  assert.ok(mapa.chapas.flatMap((c) => c.piezas).every((p) => giroPermitido(p.rot, GIROS_LAMINADO.y)));
+});
+
+/* Regresiones: `aprovecharHuecos` recibía las piezas de forma real con su caja
+   YA girada y las ponía con rot 0: en la chapa quedaban acostadas y se
+   encimaban. Y el motor por perfil medía la luz contra el disco APLANADO:
+   la cuerda queda adentro del arco y la plaquita de al lado quedaba a
+   4,65 mm en vez de 5. */
+const ARANDELA_G = makeShape(circle(200, 200, 200), [circle(200, 200, 150)]);
+const PLAQUITA = makeShape(rect(0, 0, 90, 40));
+
+test('las piezas que caen adentro de un agujero quedan orientadas como se dibujan', () => {
+  const items = [
+    { id: 'b', nombre: 'b', w: 400, h: 400, cantidad: 26, shape: ARANDELA_G },
+    { id: 'q', nombre: 'q', w: 90, h: 40, cantidad: 150, shape: PLAQUITA },
+  ];
+  const r = nest(items, { w: 3000, h: 1500 }, { ...OPTS_B, calidad: 'maxima' });
+  const enHuecos = r.chapas.flatMap((c) => c.piezas).filter((p) => p.enHueco);
+  assert.ok(enHuecos.length > 0, 'algo entra en los agujeros');
+  for (const ch of r.chapas) assert.deepEqual(validarChapa(ch, { b: ARANDELA_G, q: PLAQUITA }, OPTS_B), []);
+});
+
+test('en un agujero también manda el grano', () => {
+  const items = [
+    { id: 'b', nombre: 'b', w: 400, h: 400, cantidad: 26, shape: ARANDELA_G },
+    { id: 'q', nombre: 'q', w: 90, h: 40, cantidad: 150, shape: PLAQUITA, giros: GIROS_LAMINADO.y },
+  ];
+  const r = nest(items, { w: 3000, h: 1500 }, { ...OPTS_B, calidad: 'maxima' });
+  const qs = r.chapas.flatMap((c) => c.piezas).filter((p) => p.id === 'q');
+  assert.equal(qs.length, 150);
+  assert.ok(qs.some((p) => p.enHueco), 'algunas van adentro de las arandelas');
+  assert.ok(qs.every((p) => giroPermitido(p.rot, GIROS_LAMINADO.y)), 'ninguna plaquita derecha');
+  const giros = { q: GIROS_LAMINADO.y };
+  for (const ch of r.chapas) assert.deepEqual(validarChapa(ch, { b: ARANDELA_G, q: PLAQUITA }, { ...OPTS_B, giros }), []);
+});
+
+test('el editor a mano no deja girar una pieza contra el grano', () => {
+  const r = nest([{ id: 't', nombre: 't', w: 300, h: 150, cantidad: 4, shape: TRAPECIO, giros: GIROS_LAMINADO.x }], CHAPA_B, OPTS_B);
+  const formas = { t: TRAPECIO };
+  const opts = { ...OPTS_B, giros: { t: GIROS_LAMINADO.x } };
+  const ch = r.chapas[0];
+  const una = intentar(ch, 0, (c) => girarPieza(c, 0, formas), formas, opts);
+  assert.equal(una.ok, false);
+  assert.equal(una.problemas.some((p) => p.tipo === 'laminado'), true);
+  // Sin grano el mismo giro sólo se juzga por choques y bordes
+  const libre = intentar(ch, 0, (c) => girarPieza(c, 0, formas), formas, OPTS_B);
+  assert.equal(libre.problemas.some((p) => p.tipo === 'laminado'), false);
+});
+
+test('la cotización anida con el grano pedido y lo informa', () => {
+  const item = { nombre: 'Tira', shape: makeShape(rect(0, 0, 600, 80)), materialId: 'acero-sae1010', espesor: 2, cantidad: 30, laminado: 'y' };
+  const r = cotizarItem(item, CTX);
+  assert.equal(r.laminado.sentido, 'y');
+  const ps = r.nesting.layout.flatMap((c) => c.piezas);
+  assert.equal(ps.length, 30);
+  assert.ok(ps.every((p) => giroPermitido(p.rot, GIROS_LAMINADO.y)));
+  const amb = cotizarItem({ ...item, shape: BANDEJA_LAM, laminado: 'pliegues' }, CTX);
+  assert.equal(amb.laminado.sentido, null);
+  assert.match(amb.laminado.aviso, /dos direcciones/);
+  assert.equal(cotizarItem({ ...item, laminado: null }, CTX).laminado, null);
+});
+
+test('un presupuesto con chapa compartida respeta el grano de cada ítem', () => {
+  const tira = { nombre: 'Tira', shape: makeShape(rect(0, 0, 600, 80)), materialId: 'acero-sae1010', espesor: 2, cantidad: 12, laminado: 'y' };
+  const plaq = { nombre: 'Plaq', shape: PLAQUITA, materialId: 'acero-sae1010', espesor: 2, cantidad: 20 };
+  const plan = planificarNesting([tira, plaq], CTX);
+  const g = plan.get(0);
+  assert.ok(g?.compartido, 'comparten chapa');
+  const tiras = g.layout.flatMap((c) => c.piezas).filter((p) => p.id === 'i0');
+  assert.equal(tiras.length, 12);
+  assert.ok(tiras.every((p) => giroPermitido(p.rot, GIROS_LAMINADO.y)));
+});
+
+/* ================================================================== */
 grupo('Nesting: rotación y acomodado');
 
 const { PESOS, angulosMinimaArea } = await import('../src/core/nesting.js');

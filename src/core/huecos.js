@@ -23,7 +23,7 @@
  * Sin dependencias, como todo `src/core/`.
  */
 
-import { flattenPath, partesDe } from './geometry.js';
+import { flattenPath, partesDe, shapeBBox } from './geometry.js';
 
 /* ── Rotar una forma como la rotó el anidador ───────────────────────────── */
 
@@ -275,7 +275,7 @@ function acomodarEnRect(rect, pieza, sep) {
   const opciones = [
     { w: pieza.w, h: pieza.h, rot: 0 },
     { w: pieza.h, h: pieza.w, rot: 90 },
-  ];
+  ].filter((o) => !pieza.giros || pieza.giros.some((g) => ((g - o.rot) % 180 + 180) % 180 === 0));
   let mejor = { n: 0, pos: [] };
   for (const o of opciones) {
     const cols = Math.floor((rect.w + sep) / (o.w + sep));
@@ -315,7 +315,18 @@ export function aprovecharHuecos(resultado, formas, opts = {}) {
 
   const ultima = chapas[chapas.length - 1];
   const anteriores = chapas.slice(0, -1);
-  const pendientes = (ultima.piezas || []).slice();
+  /* ⚠️ Cada pieza va con su medida ORIGINAL, sin girar. El motor de forma
+     real guarda en `w`/`h` la caja YA girada; una pieza que había quedado a
+     90° se metía en el hueco con `rot: 0` y el ancho del giro, así que en el
+     DXF salía atravesada y encimada sobre su vecina. Sin contorno (`poly:
+     null`) la convención es medida original + `rot`, igual que en el motor
+     rectangular. */
+  const pendientes = (ultima.piezas || []).map((p) => {
+    const sh = formas.get(p.id);
+    if (!sh) return { ...p, _orig: p };
+    const b = shapeBBox(sh);
+    return { ...p, w: b.w, h: b.h, giros: opts.girosPorItem?.[p.id] || null, _orig: p };
+  });
   if (!pendientes.length) return { resultado, movidas: 0, chapaEvitada: false, huecos: [] };
 
   const huecos = [];
@@ -337,7 +348,7 @@ export function aprovecharHuecos(resultado, formas, opts = {}) {
       let puestas = 0;
       for (let i = pendientes.length - 1; i >= 0 && puestas < cuantas; i--) {
         if (pendientes[i].id !== pendientes[k].id) continue;
-        const p = pendientes.splice(i, 1)[0];
+        const { giros, _orig, ...p } = pendientes.splice(i, 1)[0];
         const q = pos[puestas];
         anteriores[hueco.chapa].piezas.push({
           ...p,
@@ -357,7 +368,7 @@ export function aprovecharHuecos(resultado, formas, opts = {}) {
 
   if (!movidas.length) return { resultado, movidas: 0, chapaEvitada: false, huecos };
 
-  ultima.piezas = pendientes;
+  ultima.piezas = pendientes.map((p) => p._orig);
   ultima.areaUsada = pendientes.reduce((a, p) => a + (p.areaReal ?? p.w * p.h), 0);
 
   const chapaEvitada = pendientes.length === 0;

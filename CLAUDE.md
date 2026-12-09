@@ -542,6 +542,19 @@ por ocupar la máquina, y el aviso es de error.
   abajo, y `gapPx` va con `ceil`. Hay un test que mide la distancia real
   entre contornos.
 
+- **El sentido de laminado manda sobre TODOS los giros.** `item.laminado`
+  ('x' | 'y' | 'pliegues') se traduce en `giros` por pieza
+  (`laminado.js`) y lo tienen que respetar el motor rectangular, la forma
+  real, la búsqueda, el mapa, los huecos y el editor a mano. Un motor nuevo
+  que gire piezas sin mirar `it.giros` cotiza piezas con el pliegue a favor
+  del grano, que se fisuran en la plegadora.
+
+- **La luz entre piezas se mide contra el ARCO, no contra el polígono.** Un
+  contorno aplanado en cuerdas queda adentro del arco real; el motor por
+  perfil suma la tolerancia de aplanado a la media separación. Y en los
+  huecos las piezas van con su caja ORIGINAL y el giro aparte: la caja de
+  forma real ya viene girada.
+
 - **El DXF de nesting ubica cada pieza con `colocacionDePieza()`**, que vive
   en `nesting.js` al lado del motor. Giraba 90° cualquier pieza con `rot`
   distinto de cero: las que el motor puso a 180° o 270° salían encimadas en
