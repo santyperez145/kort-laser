@@ -495,6 +495,12 @@ por ocupar la máquina, y el aviso es de error.
   30 % más corta que la pedida. Hay un test que verifica las cuatro esquinas
   contra el radio útil.
 
+- **El DXF de nesting ubica cada pieza con `colocacionDePieza()`**, que vive
+  en `nesting.js` al lado del motor. Giraba 90° cualquier pieza con `rot`
+  distinto de cero: las que el motor puso a 180° o 270° salían encimadas en
+  el DXF aunque el visor las dibujara bien, y las líneas de plegado no
+  giraban. Se corta lo que dice el DXF, no lo que muestra el visor.
+
 - **La línea común se cobra sólo si el ítem la pide, y a la velocidad de
   tabla.** `item.lineaComun === true` anida pegado a una sangría con el motor
   rectangular y descuenta el tramo compartido UNA vez. Descontarlo a la
