@@ -33,6 +33,10 @@ import {
 import { normalizarMuestra, resumirTelemetria, serieTelemetria, recorridoCabezal } from './src/core/telemetria.js';
 import { aplicarEventoTaller } from './src/core/produccion.js';
 import { aplicarEventoCalidad } from './src/core/calidad.js';
+import {
+  COOKIE_ACCESO, cargarClave, crearFreno, esPedidoLocal, igualesSeguro, leerCookie,
+  normalizarClave, tokenDeAcceso,
+} from './src/server/acceso.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,8 +46,16 @@ const EN_VERCEL = process.env.VERCEL === '1';
 const DIR_DATOS = EN_VERCEL ? path.join('/tmp', 'kort-data') : (process.env.KORT_DATA_DIR || path.join(RAIZ, 'data'));
 const DIR_SALIDAS = EN_VERCEL ? path.join('/tmp', 'kort-salidas') : (process.env.KORT_SALIDAS_DIR || path.join(RAIZ, 'salidas'));
 const DIR_WEB = path.join(RAIZ, 'web-dist');
+/* En Vercel la base vive en /tmp, que se borra cada vez que la plataforma
+   recicla la función: un presupuesto guardado ahí desaparece sin aviso. Por
+   eso las escrituras se rechazan salvo que alguien lo habilite a sabiendas
+   (una demo con datos de prueba). Guardar "a medias" es peor que no guardar. */
+const ESCRITURA_EFIMERA_PERMITIDA = EN_VERCEL && process.env.KORT_PERMITIR_EFIMERO === '1';
 
 const db = new DB(DIR_DATOS);
+const ACCESO = cargarClave(DIR_DATOS);
+const TOKEN_ACCESO = tokenDeAcceso(ACCESO.clave);
+const frenoClave = crearFreno();
 db.limpiarTelemetria(new Date(Date.now() - 180 * 86400000).toISOString());
 fs.mkdirSync(DIR_SALIDAS, { recursive: true });
 
@@ -81,6 +93,13 @@ const esquemaAprobar = z.object({
   presupuestoId: z.string().min(1),
 });
 
+/* `z.coerce.number()` hace `Number('')`, que es 0: un campo vacío del puente
+   entraba como cero de máquina antes de llegar al núcleo. Vacío es "no sé". */
+const lecturaOpcional = (esquema) => z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+  esquema.nullable().optional(),
+);
+
 const esquemaTelemetria = z.object({
   maquinaId: z.string().min(1).max(80).optional(),
   fecha: z.string().datetime().optional(),
@@ -88,28 +107,28 @@ const esquemaTelemetria = z.object({
   modo: z.string().max(60).optional(),
   programa: z.string().max(180).optional(),
   ordenId: z.string().max(80).optional(),
-  progreso: z.coerce.number().min(0).max(100).optional(),
-  potenciaPct: z.coerce.number().min(0).max(100).optional(),
-  velocidadMMMin: z.coerce.number().min(0).max(200000).optional(),
+  progreso: lecturaOpcional(z.coerce.number().min(0).max(100)),
+  potenciaPct: lecturaOpcional(z.coerce.number().min(0).max(100)),
+  velocidadMMMin: lecturaOpcional(z.coerce.number().min(0).max(200000)),
   gas: z.string().max(16).optional(),
   alarma: z.string().max(500).optional(),
-  piezasBuenas: z.coerce.number().int().nonnegative().optional(),
-  piezasRechazadas: z.coerce.number().int().nonnegative().optional(),
+  piezasBuenas: lecturaOpcional(z.coerce.number().int().nonnegative()),
+  piezasRechazadas: lecturaOpcional(z.coerce.number().int().nonnegative()),
   fuente: z.string().max(60).optional(),
   /* Posición y fuente van como bloques opcionales: el CNC y la fuente láser
      son dos equipos distintos y pueden estar conectados uno sí y otro no.
      `nullable` porque la pasarela informa explícitamente "no lo sé", que es
      distinto de cero. */
   posicion: z.object({
-    x: z.coerce.number().finite().nullable().optional(),
-    y: z.coerce.number().finite().nullable().optional(),
-    z: z.coerce.number().finite().nullable().optional(),
+    x: lecturaOpcional(z.coerce.number().finite()),
+    y: lecturaOpcional(z.coerce.number().finite()),
+    z: lecturaOpcional(z.coerce.number().finite()),
   }).nullable().optional(),
   laser: z.object({
-    potenciaW: z.coerce.number().finite().nonnegative().nullable().optional(),
-    tempC: z.coerce.number().finite().nullable().optional(),
-    horasEncendida: z.coerce.number().finite().nonnegative().nullable().optional(),
-    horasEmitiendo: z.coerce.number().finite().nonnegative().nullable().optional(),
+    potenciaW: lecturaOpcional(z.coerce.number().finite().nonnegative()),
+    tempC: lecturaOpcional(z.coerce.number().finite()),
+    horasEncendida: lecturaOpcional(z.coerce.number().finite().nonnegative()),
+    horasEmitiendo: lecturaOpcional(z.coerce.number().finite().nonnegative()),
     alarma: z.string().max(200).nullable().optional(),
   }).nullable().optional(),
 });
@@ -205,13 +224,69 @@ app.use(
 app.use(compression());
 app.use(express.json({ limit: '60mb' }));
 app.use((req, _res, siguiente) => {
+  // Etiqueta declarada por el navegador, NO identidad: ver src/server/acceso.js.
   req.operario = operarioSeguro(req.get('x-kort-operario'));
+  req.esLocal = esPedidoLocal({ ip: req.socket.remoteAddress, host: req.get('host'), enVercel: EN_VERCEL });
   siguiente();
 });
+
+function tieneAcceso(req) {
+  if (req.esLocal) return true;
+  const cookie = leerCookie(req.get('cookie'), COOKIE_ACCESO);
+  return Boolean(cookie) && igualesSeguro(cookie, TOKEN_ACCESO);
+}
+
+/** Corta todo lo que no sea esta PC o un equipo con la clave del taller. */
+function exigirAcceso(req, res, siguiente) {
+  if (tieneAcceso(req)) return siguiente();
+  res.status(401).json({ error: 'Este equipo necesita la clave del taller.', codigo: 'clave-requerida' });
+}
 
 /* ---------------- API ---------------- */
 
 const api = express.Router();
+
+// --- Acceso. Va antes del control: es la puerta para entrar.
+api.get('/acceso', (req, res) => {
+  res.json({
+    autorizado: tieneAcceso(req),
+    local: req.esLocal,
+    escrituraEfimera: EN_VERCEL && !ESCRITURA_EFIMERA_PERMITIDA,
+  });
+});
+
+api.post('/acceso', (req, res) => {
+  const ip = String(req.socket.remoteAddress || '');
+  if (frenoClave.bloqueado(ip)) {
+    return res.status(429).json({ error: 'Demasiados intentos. Esperá unos minutos y probá de nuevo.' });
+  }
+  const { clave } = validar(z.object({ clave: z.string().max(100) }), req.body);
+  if (!igualesSeguro(normalizarClave(clave), normalizarClave(ACCESO.clave))) {
+    frenoClave.fallo(ip);
+    return res.status(401).json({ error: 'La clave no es correcta.', codigo: 'clave-incorrecta' });
+  }
+  frenoClave.exito(ip);
+  const seguro = EN_VERCEL || req.secure ? '; Secure' : '';
+  res.setHeader('Set-Cookie',
+    `${COOKIE_ACCESO}=${TOKEN_ACCESO}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000${seguro}`);
+  res.json({ ok: true });
+});
+
+// La telemetría tiene su propio control por token de máquina (más abajo): el
+// puente no es un navegador y no maneja cookies.
+api.use((req, res, siguiente) => {
+  if (req.method === 'POST' && req.path === '/telemetria') return siguiente();
+  return exigirAcceso(req, res, siguiente);
+});
+
+api.use((req, res, siguiente) => {
+  if (!EN_VERCEL || ESCRITURA_EFIMERA_PERMITIDA || req.method === 'GET' || req.method === 'HEAD') return siguiente();
+  res.status(503).json({
+    error: 'Este despliegue no guarda datos: en Vercel la base vive en /tmp y se borra sola. ' +
+      'Usá KORT en la PC del taller, o configurá una base persistente antes de cargar datos reales.',
+    codigo: 'almacenamiento-efimero',
+  });
+});
 
 function validarEdicionRetazos(lista) {
   const normalizados = lista.map(normalizarRetazo);
@@ -712,11 +787,11 @@ api.get('/telemetria', (req, res) => {
 api.post('/telemetria', (req, res) => {
   const tokenConfigurado = process.env.KORT_MACHINE_TOKEN || '';
   const tokenRecibido = String(req.get('X-KORT-Machine-Token') || '');
-  const ip = String(req.socket.remoteAddress || '');
-  const esLocal = ip === '127.0.0.1' || ip === '::1' || ip.endsWith('::ffff:127.0.0.1');
   // Sin token sólo escucha al puente instalado en esta PC. Abrir una entrada
   // anónima en la LAN permitiría falsificar alarmas y métricas de producción.
-  if ((tokenConfigurado && tokenRecibido !== tokenConfigurado) || (!tokenConfigurado && !esLocal)) {
+  // `req.esLocal` mira también el Host, así que una página con DNS rebinding
+  // tampoco puede inventar telemetría desde el navegador de esta PC.
+  if ((tokenConfigurado && !igualesSeguro(tokenRecibido, tokenConfigurado)) || (!tokenConfigurado && !req.esLocal)) {
     return res.status(403).json({ error: 'Origen de telemetría no autorizado.' });
   }
   const muestra = normalizarMuestra(validar(esquemaTelemetria, req.body));
@@ -733,7 +808,8 @@ app.use('/api', api);
 /* ---------------- Estáticos ---------------- */
 
 // Los archivos generados: se listan y se abren desde el navegador.
-app.use('/salidas', express.static(DIR_SALIDAS, { index: false, dotfiles: 'deny' }));
+// Son PDF de presupuestos de clientes: piden la misma clave que la API.
+app.use('/salidas', exigirAcceso, express.static(DIR_SALIDAS, { index: false, dotfiles: 'deny' }));
 
 
 if (hayBundle) {
@@ -794,6 +870,9 @@ export function iniciarServidor() {
     console.log(`│  Abrí en el navegador:  http://localhost:${PUERTO}${' '.repeat(Math.max(0, 9 - String(PUERTO).length))}│`);
     console.log(`│  Datos:    ./data                                 │`);
     console.log(`│  Salidas:  ./salidas  (PDF y DXF generados)        │`);
+    console.log(`├${linea}┤`);
+    console.log(`│  Clave para tablets y otras PC:  ${ACCESO.clave.padEnd(18)}│`);
+    console.log('│  (esta PC entra sin clave)                         │');
     if (!hayBundle) {
       console.log(`├${linea}┤`);
       console.log('│  ⚠  Front sin compilar — corré:  npm run build     │');
