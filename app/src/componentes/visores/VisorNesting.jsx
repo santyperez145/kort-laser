@@ -31,7 +31,17 @@ function colorDe(idPieza, idResaltado, estado) {
   return { relleno: 'rgba(120,140,165,.22)', borde: '#7a8ea5' };
 }
 
-export function VisorNesting({ nesting, alto = 400, indiceChapa = 0, idResaltado = null, estados = {}, alPieza = null }) {
+/**
+ * Con `editable`, cada pieza se arrastra y al soltarla se le avisa al padre
+ * cuánto se movió EN MILÍMETROS. El visor no decide si el movimiento vale:
+ * la pieza vuelve siempre a donde estaba y se redibuja donde diga el layout
+ * que devuelva el padre. Así una pieza nunca queda "dibujada" en un lugar que
+ * el núcleo rechazó. Doble clic gira 90°; clic derecho bloquea.
+ */
+export function VisorNesting({
+  nesting, alto = 400, indiceChapa = 0, idResaltado = null, estados = {}, alPieza = null,
+  editable = false, alMover = null, alGirar = null, alBloquear = null,
+}) {
   const oscuro = usarTema((s) => s.oscuro);
   const caja = useRef(null);
   const [ancho, setAncho] = useState(600);
@@ -90,7 +100,7 @@ export function VisorNesting({ nesting, alto = 400, indiceChapa = 0, idResaltado
         </div>
       ) : (
       <Stage width={ancho} height={alto}>
-        <Layer listening={Boolean(alPieza)}>
+        <Layer listening={Boolean(alPieza) || editable}>
           <Rect x={0} y={0} width={ancho} height={alto} fill={col.lienzo} />
 
           {/* La chapa */}
@@ -106,6 +116,26 @@ export function VisorNesting({ nesting, alto = 400, indiceChapa = 0, idResaltado
             const clave = `${indiceChapa}:${i}`;
             const c = colorDe(p.id, idResaltado, estados[clave]?.estado);
             const interaccion = alPieza ? { onClick: () => alPieza(p, i, clave), onTap: () => alPieza(p, i, clave) } : {};
+            if (editable) {
+              Object.assign(interaccion, {
+                draggable: !p.bloqueada,
+                onDragStart: (e) => { e.target.setAttr('inicio', e.target.position()); },
+                onDragEnd: (e) => {
+                  const n = e.target;
+                  const ini = n.getAttr('inicio') || { x: 0, y: 0 };
+                  const dx = (n.x() - ini.x) / esc;
+                  const dy = -(n.y() - ini.y) / esc; // la chapa tiene la Y hacia arriba
+                  n.position(ini);
+                  if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) alMover?.(i, dx, dy);
+                },
+                onDblClick: () => alGirar?.(i),
+                onDblTap: () => alGirar?.(i),
+                onContextMenu: (e) => { e.evt.preventDefault(); alBloquear?.(i); },
+                onMouseEnter: (e) => { e.target.getStage().container().style.cursor = p.bloqueada ? 'not-allowed' : 'move'; },
+                onMouseLeave: (e) => { e.target.getStage().container().style.cursor = 'default'; },
+              });
+              if (p.bloqueada) Object.assign(interaccion, { dash: [4, 3] });
+            }
             if (p.poly && p.poly.length > 2) {
               // Anidado de forma real: se dibuja el contorno tal cual quedó
               const pts = p.poly.flatMap(([x, y]) => [X(x), Y(y)]);

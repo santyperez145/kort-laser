@@ -35,6 +35,7 @@ import { planificarMicroUniones } from './micro-uniones.js';
 import { candidatosRetazo } from './retazos.js';
 import { contornoRectangular, detectarLineasComunes, ahorroDeCorte, SANGRIA_RESPALDO } from './linea-comun.js';
 import { sangria as sangriaMaquina } from './optica.js';
+import { revisarManual } from './nesting-manual.js';
 
 /** Catálogo de acabados. Precios de referencia de tercerizadores, ago-2026. */
 export const DEFAULT_ACABADOS = [
@@ -263,6 +264,35 @@ export function planificarNesting(itemsCrudos, ctx) {
     // número conservador y verificable, y esto no es lugar para adivinar.
     if (r.noEntran?.length || r.piezasColocadas < r.piezasPedidas) continue;
 
+    /* Layout del grupo editado a mano: vive en el PRESUPUESTO, por clave de
+       grupo, porque es de todos los ítems que comparten la chapa. Se usa sólo
+       si sigue valiendo entero (ver `nesting-manual.js`). */
+    let editado = false;
+    let manualDescartado = null;
+    const manual = ctx.nestingManual?.[g.clave];
+    if (manual) {
+      const rev = revisarManual(manual, r, {
+        miembros: g.miembros.map((m) => ({ id: 'i' + m.indice, shape: m.item.shape, cantidad: m.cantidad })),
+        chapa: g.chapa,
+        separacion: nestOpts.separacion,
+        margen: nestOpts.margen,
+      });
+      if (rev.usar) {
+        const areaChapaG = g.chapa.w * g.chapa.h;
+        r = {
+          ...r,
+          chapas: rev.layout,
+          cantidadChapas: rev.layout.length,
+          aprovechamientoGlobal: r.areaConsumidaTotal / (rev.layout.length * areaChapaG),
+          aprovechamientoUltima: rev.layout[rev.layout.length - 1].piezas
+            .reduce((a, p) => a + (p.areaReal ?? p.w * p.h), 0) / areaChapaG,
+        };
+        editado = true;
+      } else {
+        manualDescartado = rev.motivo;
+      }
+    }
+
     // Área consumida por ítem, leída del layout que efectivamente salió
     const areaPorItem = {};
     for (const ch of r.chapas) {
@@ -295,6 +325,10 @@ export function planificarNesting(itemsCrudos, ctx) {
         layout: r.chapas,
         itemsEnGrupo: g.miembros.length,
         piezasEnGrupo: r.piezasColocadas,
+        editado,
+        manualDescartado,
+        // Lo que la interfaz necesita para guardar una edición del grupo
+        miembros: g.miembros.map((m) => ({ id: 'i' + m.indice, indice: m.indice, cantidad: m.cantidad })),
         nombresEnGrupo: g.miembros.map((x) => x.item.nombre || 'Pieza'),
       });
     }
@@ -399,6 +433,37 @@ export function cotizarItem(item, ctx, planItem = null) {
     nesting = nest(piezaNest, chapa, nestOpts);
   }
   const usaLC = largoCompartido > 0 && !!nesting;
+
+  /* --- Layout editado a mano --------------------------------------------
+     Se usa sólo si sigue valiendo ENTERO: misma pieza, cantidad, chapa y
+     separación; ninguna pieza fuera del margen ni a menos de la separación de
+     otra; y no más chapas que el automático. Si algo de eso falla se vuelve
+     al automático y se dice por qué: un anidado a mano no puede convertirse
+     en una chapa extra que nadie cobró. Ver `nesting-manual.js`. */
+  let manualDescartado = null;
+  if (item.nestingManual && nesting && !compartido && !usaLC) {
+    const rev = revisarManual(item.nestingManual, nesting, {
+      shape, cantidad, chapa, separacion: prod.separacionPiezas, margen: prod.margenChapa,
+    });
+    if (rev.usar) {
+      const areaChapaN = chapa.w * chapa.h;
+      const ultima = rev.layout[rev.layout.length - 1];
+      nesting = {
+        ...nesting,
+        chapas: rev.layout,
+        cantidadChapas: rev.layout.length,
+        aprovechamientoGlobal: nesting.areaConsumidaTotal / (rev.layout.length * areaChapaN),
+        aprovechamientoUltima: (ultima.piezas.length * areaNeta) / areaChapaN,
+        editado: true,
+      };
+    } else if (rev.motivo) {
+      manualDescartado = rev.motivo;
+    }
+  } else if (item.nestingManual && (compartido || usaLC)) {
+    manualDescartado = compartido
+      ? 'el ítem comparte chapa con otros: el anidado es del grupo'
+      : 'el ítem va en línea común';
+  }
   const chapas = compartido ? compartido.chapas : nesting ? nesting.cantidadChapas : Math.ceil(cantidad);
   /* El motor rectangular cuenta como usada la caja entera de cada pieza,
      agujeros incluidos; el de forma real, el área neta. Para que pedir línea
@@ -761,6 +826,9 @@ export function cotizarItem(item, ctx, planItem = null) {
           metodo: compartido.metodo,
           chapa,
           layout: compartido.layout,
+          editado: compartido.editado === true,
+          manualDescartado: compartido.manualDescartado || null,
+          miembros: compartido.miembros,
         }
       : nesting
         ? {
@@ -774,6 +842,8 @@ export function cotizarItem(item, ctx, planItem = null) {
             layout: nesting.chapas,
             // El DXF de máquina y la OT necesitan saber que va pegado
             lineaComun: usaLC ? { separacion: sepLC } : null,
+            editado: nesting.editado === true,
+            manualDescartado,
           }
         : { error: 'La pieza no entra en la chapa / área de trabajo', chapa },
     retazo: retazoElegido ? {
@@ -869,7 +939,7 @@ export function cotizarPresupuesto(presupuesto, ctx) {
 
   // Primero se decide qué va junto a la misma chapa: la máquina corta un
   // programa por chapa, no un ítem por chapa.
-  const plan = planificarNesting(presupuesto.items, ctx2);
+  const plan = planificarNesting(presupuesto.items, { ...ctx2, nestingManual: presupuesto.nestingManual || null });
 
   const items = [];
   const errores = [];
