@@ -1,0 +1,46 @@
+{
+  "_leeme": "Banco de casos. Ver tests/casos/README.md. origen 'inventado' = caso de referencia armado para el banco, NO es un trabajo real y no sirve para calibrar. origen 'real' = trabajo cotizado o cortado en KORT, con lo que se cobró y lo que tardó.",
+  "casos": [
+    {
+      "id": "placa-anclaje-lote",
+      "origen": "inventado",
+      "descripcion": "Placa de anclaje 200x200 con 4 agujeros, lote de 50 en acero 6,35 mm con O2. El trabajo de serie típico de estructura.",
+      "items": [{ "dxf": "placa-anclaje-200.dxf", "materialId": "acero-sae1010", "espesor": 6, "gas": "O2", "cantidad": 50 }]
+    },
+    {
+      "id": "brida-inox",
+      "origen": "inventado",
+      "descripcion": "Brida Ø200 con 6 agujeros en inox 304 de 4 mm con N2. Todo arcos: fija que el área (y con ella el peso y el precio) sea exacta.",
+      "items": [{ "dxf": "brida-200.dxf", "materialId": "inox-304", "espesor": 4, "gas": "N2", "cantidad": 10 }]
+    },
+    {
+      "id": "cartel-multiparte",
+      "origen": "inventado",
+      "descripcion": "Letras K y O sueltas que se entregan juntas. Galvanizado 1,5 mm. Se cotiza como UNA pieza de dos partes, no como dos piezas (invariante 5).",
+      "items": [{ "dxf": "cartel-ko.dxf", "materialId": "galvanizado", "espesor": 1.5, "cantidad": 2 }]
+    },
+    {
+      "id": "escuadra-aluminio",
+      "origen": "inventado",
+      "descripcion": "Escuadra en L de aluminio 6061 de 3 mm con N2, 20 unidades.",
+      "items": [{ "dxf": "escuadra-l.dxf", "materialId": "alu-6061", "espesor": 3, "gas": "N2", "cantidad": 20 }]
+    },
+    {
+      "id": "gabinete-presupuesto-mixto",
+      "origen": "inventado",
+      "descripcion": "Tres ítems del mismo acero 2 mm en un solo presupuesto: tienen que compartir chapa (invariante 6), y la tapa con 24 ranuras pesa en tiempo de perforación.",
+      "items": [
+        { "dxf": "tapa-gabinete-600x400.dxf", "materialId": "acero-sae1010", "espesor": 2, "cantidad": 4 },
+        { "dxf": "escuadra-l.dxf", "materialId": "acero-sae1010", "espesor": 2, "cantidad": 16 },
+        { "dxf": "placa-anclaje-200.dxf", "materialId": "acero-sae1010", "espesor": 2, "cantidad": 8 }
+      ]
+    },
+    {
+      "id": "inox-fuera-de-capacidad",
+      "origen": "inventado",
+      "descripcion": "Inox de 20 mm en una fibra de 3 kW. NO se puede cortar: el cotizador tiene que dar error y no un precio (invariante 1).",
+      "items": [{ "dxf": "brida-200.dxf", "materialId": "inox-304", "espesor": 20, "cantidad": 1 }],
+      "debeFallar": true
+    }
+  ]
+}

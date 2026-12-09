@@ -17,6 +17,8 @@ data/legado/
 data/*.json
 # La clave del taller para tablets y otras PC (src/server/acceso.js).
 data/clave-taller.txt
+# Banco de trabajos REALES (tests/banco.js): clientes, DXF y lo cobrado.
+data/casos-reales/
 !data/.gitkeep
 
 # Archivos generados (PDF de presupuestos, DXF para la máquina)

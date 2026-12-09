@@ -1,0 +1,118 @@
+{
+  "placa-anclaje-lote": {
+    "subtotal": 669500,
+    "costo": 509207.78,
+    "utilidad": 160292.22,
+    "segundosMaquina": 1994.66,
+    "pesoKg": 92.75,
+    "chapas": 1,
+    "items": [
+      {
+        "nombre": "placa-anclaje-200",
+        "partes": 1,
+        "gas": "O2",
+        "largoCorteMM": 975.93,
+        "perforaciones": 5,
+        "aprovechamiento": 0.66,
+        "unitario": 13390
+      }
+    ]
+  },
+  "brida-inox": {
+    "subtotal": 145500,
+    "costo": 102257.07,
+    "utilidad": 43242.93,
+    "segundosMaquina": 670.54,
+    "pesoKg": 7.32,
+    "chapas": 1,
+    "items": [
+      {
+        "nombre": "brida-200",
+        "partes": 1,
+        "gas": "N2",
+        "largoCorteMM": 1168.67,
+        "perforaciones": 8,
+        "aprovechamiento": 0.05,
+        "unitario": 14550
+      }
+    ]
+  },
+  "cartel-multiparte": {
+    "subtotal": 60000,
+    "costo": 6292.98,
+    "utilidad": 53707.02,
+    "segundosMaquina": 299.68,
+    "pesoKg": 0.57,
+    "chapas": 1,
+    "items": [
+      {
+        "nombre": "cartel-ko",
+        "partes": 2,
+        "gas": "AIRE",
+        "largoCorteMM": 1663.88,
+        "perforaciones": 3,
+        "aprovechamiento": 0.02,
+        "unitario": 6000
+      }
+    ]
+  },
+  "escuadra-aluminio": {
+    "subtotal": 60000,
+    "costo": 33852.86,
+    "utilidad": 26147.14,
+    "segundosMaquina": 579.02,
+    "pesoKg": 1.66,
+    "chapas": 1,
+    "items": [
+      {
+        "nombre": "escuadra-l",
+        "partes": 1,
+        "gas": "N2",
+        "largoCorteMM": 662.83,
+        "perforaciones": 3,
+        "aprovechamiento": 0.05,
+        "unitario": 2425
+      }
+    ]
+  },
+  "gabinete-presupuesto-mixto": {
+    "subtotal": 184500,
+    "costo": 123657.66,
+    "utilidad": 60842.34,
+    "segundosMaquina": 748.18,
+    "pesoKg": 22.11,
+    "chapas": 1,
+    "items": [
+      {
+        "nombre": "tapa-gabinete-600x400",
+        "partes": 1,
+        "gas": "AIRE",
+        "largoCorteMM": 4304,
+        "perforaciones": 25,
+        "aprovechamiento": 0.47,
+        "unitario": 30250
+      },
+      {
+        "nombre": "escuadra-l",
+        "partes": 1,
+        "gas": "AIRE",
+        "largoCorteMM": 662.83,
+        "perforaciones": 3,
+        "aprovechamiento": 0.47,
+        "unitario": 1375
+      },
+      {
+        "nombre": "placa-anclaje-200",
+        "partes": 1,
+        "gas": "AIRE",
+        "largoCorteMM": 975.93,
+        "perforaciones": 5,
+        "aprovechamiento": 0.47,
+        "unitario": 5187.5
+      }
+    ]
+  },
+  "inox-fuera-de-capacidad": {
+    "error": true
+  }
+}

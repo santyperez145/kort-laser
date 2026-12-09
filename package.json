@@ -9,10 +9,11 @@
     "build": "vite build",
     "servir": "vite build && node server.js",
     "dev": "concurrently -n api,web -c blue,magenta \"node server.js\" \"vite\"",
-    "test": "node tests/run.js && node tests/api.js",
+    "test": "node tests/run.js && node tests/api.js && node tests/banco.js",
     "test:nucleo": "node tests/run.js",
     "test:api": "node tests/api.js",
     "test:e2e": "node tests/e2e.js",
+    "test:banco": "node tests/banco.js",
     "simular-maquina": "node scripts/simular-maquina.js",
     "puente-maquina": "node scripts/puente-maquina.js"
   },

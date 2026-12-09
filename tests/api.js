@@ -356,6 +356,18 @@ try {
     assert.ok(t.muestras.length >= 1);
   });
 
+  await test('una lectura AUSENTE no se guarda como cero (posición y fuente)', async () => {
+    // `null` = la pasarela dice "no lo sé". 0 mm es el cero de máquina y 0 W
+    // es la fuente apagada: confundirlos dibuja el cabezal en la esquina.
+    const r = await pedir('POST', '/telemetria', {
+      estado: 'produciendo', posicion: { x: null, y: 120, z: null }, laser: { potenciaW: null, tempC: 24 },
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.posicion.x, null);
+    assert.equal(r.body.posicion.y, 120);
+    assert.equal(r.body.laser.potenciaW, null);
+  });
+
   await test('con token configurado, una muestra sin token se rechaza', async () => {
     process.env.KORT_MACHINE_TOKEN = 'secreto-de-prueba';
     try {
