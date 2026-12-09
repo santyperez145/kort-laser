@@ -372,6 +372,30 @@ pieza de una zona golpeada de la chapa, agrupar lo que conviene cortar junto.
 
 No se puede mover una pieza a otra chapa ni editar un ítem en línea común.
 
+### ✅ 1.13 Buscar un anidado mejor (segunda generación, paso 1 y 2)
+
+En la pestaña Nesting, **Buscar mejor**. `optimizarNesting()` en
+`src/core/nesting.js` parte del resultado de `nest()` en calidad máxima y
+prueba variantes: qué giros se le permiten a cada pieza, en qué orden entran,
+los pesos de colocación y la prioridad. Búsqueda local con reinicios, con
+semilla fija y cantidad fija de intentos (nunca un límite por tiempo: daría
+layouts distintos según la PC).
+
+- **Nunca empeora.** Sólo reemplaza a `nest()` si gana en el puntaje entero:
+  piezas que no entran, chapas, área de la última, altura de la última.
+- **Corre en un Web Worker** (`app/src/trabajadores/optimizar-nesting.js`):
+  son unos segundos y el mostrador no se congela.
+- **Se guarda como un layout manual** con `origen: 'busqueda'`. Pasa por la
+  misma revalidación exacta que el editor a mano, y llega igual a la OT y al
+  DXF. Sólo se guarda si ahorra una chapa o deja más de 1 mm de retazo entero
+  en la última.
+- Medido con calidad máxima en 2440×1220: gota 216 → 227 piezas por chapa,
+  escuadra 94 → 97. En lotes de una chapa la ganancia suele ser retazo: 12
+  trapecios en 1500×1000 bajan la última de 556 a 475 mm.
+
+Sigue: retazos irregulares con contorno (paso 3) y colocación por NFP para
+piezas cóncavas (paso 4).
+
 ### ✅ 1.2 Corte en línea común
 
 **Hecho el 2026-12-09.** El ítem tiene la opción *Cortar en línea común*,

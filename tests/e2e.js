@@ -252,12 +252,23 @@ try {
     assert.doesNotMatch(await pagina.locator('main').innerText(), /editado a mano/);
   });
 
+  await test('"Buscar mejor" corre en un Web Worker y contesta sin colgar la vista', async () => {
+    // Prueba que el worker se compila, lo deja pasar la CSP y vuelve con algo.
+    // Con placas rectangulares lo normal es que no haya mejora, y está bien.
+    await pagina.locator('[data-prueba="buscar-nesting"]').click();
+    await pagina.getByText(/Anidado mejor|No encontré un anidado mejor/).first().waitFor({ timeout: 60000 });
+    if (/optimizado por búsqueda/.test(await pagina.locator('main').innerText())) {
+      await pagina.locator('[data-prueba="nesting-automatico"]').click();
+    }
+  });
+
   await test('un STEP de chapa plana se lee en el navegador y entra con su espesor', async () => {
     const antes = await pagina.getByText(/^Ítems \(\d+\)$/).innerText().then((t) => Number(t.match(/\d+/)[0]));
     await pagina.getByRole('button', { name: /Importar modelo 3D/ }).click();
     await pagina.locator('input[type=file][accept=".step,.stp"]').setInputFiles(fileURLToPath(new URL('./step/placa.step', import.meta.url)));
     const cuerpos = pagina.locator('[data-prueba="cuerpos-step"]');
-    // Carga el wasm desde esta máquina: con la CSP sin 'wasm-unsafe-eval' falla acá.
+    // Carga el wasm desde esta máquina en un trabajador con su propia CSP: si el
+    // servidor no le da 'unsafe-eval' a ese archivo, falla acá.
     await cuerpos.getByText('Chapa plana').waitFor({ timeout: 30000 });
     await cuerpos.getByText(/200,00 × 120,00 mm · espesor 2,00 mm/).waitFor();
     await cuerpos.getByRole('button', { name: 'Importar esta pieza' }).click();

@@ -269,6 +269,7 @@ export function planificarNesting(itemsCrudos, ctx) {
        si sigue valiendo entero (ver `nesting-manual.js`). */
     let editado = false;
     let manualDescartado = null;
+    let origenManual = null;
     const manual = ctx.nestingManual?.[g.clave];
     if (manual) {
       const rev = revisarManual(manual, r, {
@@ -288,6 +289,7 @@ export function planificarNesting(itemsCrudos, ctx) {
             .reduce((a, p) => a + (p.areaReal ?? p.w * p.h), 0) / areaChapaG,
         };
         editado = true;
+        origenManual = ctx.nestingManual[g.clave].origen || 'manual';
       } else {
         manualDescartado = rev.motivo;
       }
@@ -327,6 +329,7 @@ export function planificarNesting(itemsCrudos, ctx) {
         piezasEnGrupo: r.piezasColocadas,
         editado,
         manualDescartado,
+        origenManual,
         // Lo que la interfaz necesita para guardar una edición del grupo
         miembros: g.miembros.map((m) => ({ id: 'i' + m.indice, indice: m.indice, cantidad: m.cantidad })),
         nombresEnGrupo: g.miembros.map((x) => x.item.nombre || 'Pieza'),
@@ -455,6 +458,7 @@ export function cotizarItem(item, ctx, planItem = null) {
         aprovechamientoGlobal: nesting.areaConsumidaTotal / (rev.layout.length * areaChapaN),
         aprovechamientoUltima: (ultima.piezas.length * areaNeta) / areaChapaN,
         editado: true,
+        origenManual: item.nestingManual.origen || 'manual',
       };
     } else if (rev.motivo) {
       manualDescartado = rev.motivo;
@@ -828,6 +832,7 @@ export function cotizarItem(item, ctx, planItem = null) {
           layout: compartido.layout,
           editado: compartido.editado === true,
           manualDescartado: compartido.manualDescartado || null,
+          origenManual: compartido.origenManual || null,
           miembros: compartido.miembros,
         }
       : nesting
@@ -843,6 +848,7 @@ export function cotizarItem(item, ctx, planItem = null) {
             // El DXF de máquina y la OT necesitan saber que va pegado
             lineaComun: usaLC ? { separacion: sepLC } : null,
             editado: nesting.editado === true,
+            origenManual: nesting.origenManual || null,
             manualDescartado,
           }
         : { error: 'La pieza no entra en la chapa / área de trabajo', chapa },
