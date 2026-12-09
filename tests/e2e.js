@@ -334,6 +334,15 @@ try {
     await pagina.getByText('Metalúrgica de prueba').first().waitFor();
   });
 
+  await test('la OT simula el corte con la geometría que se vendió', async () => {
+    await pagina.getByText('Metalúrgica de prueba').first().click();
+    await pagina.locator('[data-prueba="ot-simular"]').click();
+    const totales = pagina.locator('[data-prueba="simulador-totales"]');
+    await totales.waitFor();
+    assert.match(await totales.innerText(), /\d+ perforaciones/);
+    await pagina.locator('[data-prueba="ot-simular"]').click();
+  });
+
   /* ================================================================== */
   grupo('Stock de retazos');
 
