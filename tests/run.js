@@ -85,7 +85,7 @@ import { planReposicion, requerimientosDeCotizacion } from '../src/core/reposici
 import { normalizarMuestra, resumirTelemetria, serieTelemetria, recorridoCabezal } from '../src/core/telemetria.js';
 import { decodificar, anchoDe, armarMuestra, vaciarCola } from '../scripts/puente-maquina.js';
 import { crearAdaptador } from '../scripts/pasarela/adaptadores/index.js';
-import { FUNCION as MODBUS_FUNCION, textoAlarma } from '../scripts/pasarela/adaptadores/modbus-tcp.js';
+import { FUNCION as MODBUS_FUNCION, textoAlarma, leerValor } from '../scripts/pasarela/adaptadores/modbus-tcp.js';
 import { ColaPersistente } from '../scripts/pasarela/cola.js';
 import { actividadMaquina, alarmasMaquina, horasEmision } from '../src/core/actividad-maquina.js';
 import { huella, problemasDePieza, validarChapa, moverPieza, girarPieza, intentar, alternarBloqueo, claveManual, revisarManual } from '../src/core/nesting-manual.js';
@@ -7203,7 +7203,8 @@ test('ningún archivo de la pasarela tiene códigos de escritura Modbus', () => 
       assert.ok(!prohibido.test(fuente), `${a.pathname.split('/').pop()} no debe contener ${prohibido}`);
     }
   }
-  assert.deepEqual(MODBUS_FUNCION, { holding: 3, input: 4 });
+  // Las cuatro funciones de LECTURA del estándar y ninguna más.
+  assert.deepEqual(MODBUS_FUNCION, { bobina: 1, discreta: 2, holding: 3, input: 4 });
 });
 
 const dirCola = fs.mkdtempSync(path.join(os.tmpdir(), 'kort-cola-'));
@@ -7320,6 +7321,87 @@ await testAsync('el adaptador Modbus lee un equipo de prueba y reconecta si se c
     ad.cerrar();
     await new Promise((ok) => servidor.close(ok));
   }
+});
+
+/** Un módulo de entradas digitales de prueba: responde la función 2 con los
+    bits de `entradas` y rechaza cualquier otra cosa, que es lo que hace un
+    módulo real ante una función que no tiene. */
+async function moduloEntradas(entradas) {
+  const vistos = [];
+  const servidor = net.createServer((s) => {
+    s.on('data', (b) => {
+      const tid = b.readUInt16BE(0), unidad = b.readUInt8(6), fn = b.readUInt8(7);
+      const dir = b.readUInt16BE(8), cant = b.readUInt16BE(10);
+      vistos.push(fn);
+      if (fn !== 2 || dir + cant > entradas.length) {
+        const r = Buffer.alloc(9); r.writeUInt16BE(tid, 0); r.writeUInt16BE(3, 4); r.writeUInt8(unidad, 6); r.writeUInt8(fn | 0x80, 7); r.writeUInt8(2, 8);
+        return s.write(r);
+      }
+      const nbytes = Math.ceil(cant / 8);
+      const r = Buffer.alloc(9 + nbytes);
+      r.writeUInt16BE(tid, 0); r.writeUInt16BE(3 + nbytes, 4); r.writeUInt8(unidad, 6); r.writeUInt8(fn, 7); r.writeUInt8(nbytes, 8);
+      for (let i = 0; i < cant; i++) if (entradas[dir + i]) r[9 + (i >> 3)] |= 1 << (i & 7);
+      s.write(r);
+    });
+  });
+  await new Promise((ok) => servidor.listen(0, '127.0.0.1', ok));
+  return { servidor, vistos, puerto: servidor.address().port };
+}
+
+await testAsync('contactos secos de la fuente: falla NC invertida, y la falla le gana a "produciendo"', async () => {
+  // Entrada 0: salida de falla NC (1 = sana). Entrada 1: emitiendo (NA).
+  const entradas = [1, 1];
+  const { servidor, vistos, puerto } = await moduloEntradas(entradas);
+  const cfg = {
+    modbus: { host: '127.0.0.1', puerto, timeoutMs: 1000 },
+    campos: {},
+    estado: { contactos: {
+      alarma: { fn: 'discreta', registro: 0, invertido: true },
+      produciendo: { fn: 'discreta', registro: 1 },
+    } },
+    alarma: { fn: 'discreta', registro: 0, invertido: true, origen: 'fuente', mapa: { 1: 'Falla de la fuente' } },
+  };
+  const ad = crearAdaptador(cfg);
+  try {
+    await ad.conectar();
+    let v = await ad.leer();
+    assert.equal(v._estado, 'produciendo', 'NC cerrado = sana; emitiendo');
+    assert.equal(v._alarma, null);
+    entradas[0] = 0; // se abre el contacto NC: falla (o cable cortado, que también es falla)
+    v = await ad.leer();
+    assert.equal(v._estado, 'alarma', 'la falla tapa al "produciendo"');
+    assert.equal(armarMuestra(v, cfg).laser.alarma, 'Falla de la fuente');
+    entradas[0] = 1; entradas[1] = 0;
+    assert.equal((await ad.leer())._estado, 'inactiva');
+    assert.ok(vistos.every((fn) => fn === 2), 'sólo se pidió leer entradas');
+  } finally {
+    ad.cerrar();
+    await new Promise((ok) => servidor.close(ok));
+  }
+});
+
+await testAsync('si un contacto no se puede leer, el estado no se inventa', async () => {
+  // El módulo tiene una sola entrada: la 5 no existe y responde excepción.
+  const { servidor, puerto } = await moduloEntradas([1]);
+  const ad = crearAdaptador({
+    modbus: { host: '127.0.0.1', puerto, timeoutMs: 1000 },
+    campos: {},
+    estado: { contactos: { alarma: { fn: 'discreta', registro: 5 }, produciendo: { fn: 'discreta', registro: 0 } } },
+  });
+  try {
+    await ad.conectar();
+    await assert.rejects(ad.leer(), /ningún registro/, 'sin nada leído no hay muestra');
+  } finally {
+    ad.cerrar();
+    await new Promise((ok) => servidor.close(ok));
+  }
+});
+
+test('un bit dentro de un registro también es un contacto', async () => {
+  const falso = { leer: async () => Buffer.from([0x00, 0b00000100]) };
+  assert.equal(await leerValor(falso, { registro: 0, bit: 2 }), 1);
+  assert.equal(await leerValor(falso, { registro: 0, bit: 1 }), 0);
+  assert.equal(await leerValor(falso, { registro: 0, bit: 2, invertido: true }), 0);
 });
 
 fs.rmSync(dirCola, { recursive: true, force: true });

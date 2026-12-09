@@ -842,6 +842,12 @@ confirmados.
   servidor ignora repetidos (índice único `maquina_id + muestra_id`), así que
   reenviar un lote cuya respuesta se perdió no duplica minutos. Con la cola
   llena se tiran las más viejas y se cuentan.
+- **Contactos secos**: la pasarela lee también funciones 1 y 2 (bits, sólo
+  lectura) y `bit` dentro de un registro, con `invertido` para contactos NC.
+  `estado.contactos` arma el estado (alarma > pausada > produciendo >
+  preparando); si un contacto no se lee, el estado NO se decide. Qué se sabe
+  de la máquina real (MAX MFSC + CutAhead 2.0) está en
+  `docs/CONEXION_MAQUINA.md`.
 - **El lote no se rechaza entero por una muestra inválida**: si se rechazara,
   la pasarela reintentaría la misma basura para siempre.
 - `src/core/actividad-maquina.js` saca episodios, paradas, alarmas con

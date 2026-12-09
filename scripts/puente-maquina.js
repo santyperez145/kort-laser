@@ -103,11 +103,50 @@ const EJEMPLO = {
   alarma: { registro: null, origen: 'fuente', mapa: {} },
 };
 
+/**
+ * Variante sin protocolo: un módulo de entradas digitales Modbus TCP (los hay
+ * de 8 entradas aisladas por poco dinero) cableado a las salidas de contacto
+ * seco de la fuente. La fuente MAX MFSC trae en su conector CTRL una salida de
+ * FALLA y una de ESTADO (manual MFSC 3000-4000 W, págs. 28-29).
+ *
+ * Por qué este camino: no depende del protocolo de la fuente ni del control
+ * —ninguno de los dos publica uno— y es de sólo lectura POR CONSTRUCCIÓN
+ * ELÉCTRICA: una entrada digital no puede mandarle nada a la fuente.
+ *
+ * ⚠️ Antes de cablear: confirmar en el manual de TU fuente los pines, si el
+ * contacto es NA o NC (`invertido`) y si el control CNC ya usa esa salida.
+ * Lo hace un electricista, con la máquina sin tensión.
+ */
+const EJEMPLO_CONTACTOS = {
+  _leeme: [
+    'Módulo de entradas digitales Modbus TCP cableado a las salidas de',
+    'contacto seco del conector CTRL de la fuente (falla y estado).',
+    'registro = número de entrada del módulo (suele empezar en 0).',
+    'invertido = true si el contacto es normalmente cerrado (NC).',
+    'Sin protocolo de la fuente: sólo se sabe si emite y si está en falla.',
+  ],
+  adaptador: 'modbus-tcp',
+  kort: { url: 'http://localhost:4321', token: '' },
+  maquinaId: 'laser-3kw',
+  intervaloMs: 1000,
+  cola: { ruta: 'data/pasarela/cola.jsonl', maxMB: 200 },
+  modbus: { host: '192.168.1.60', puerto: 502, unidad: 1, timeoutMs: 3000 },
+  campos: {},
+  estado: {
+    contactos: {
+      alarma: { fn: 'discreta', registro: null, invertido: false },
+      produciendo: { fn: 'discreta', registro: null, invertido: false },
+    },
+  },
+  alarma: { fn: 'discreta', registro: null, invertido: false, origen: 'fuente', mapa: { 1: 'Falla de la fuente (contacto CTRL)' } },
+};
+
 function cargarConfig(ruta) {
   const cfg = JSON.parse(fs.readFileSync(ruta, 'utf8'));
   if ((cfg.adaptador || 'modbus-tcp') === 'modbus-tcp') {
     const hay = camposConfigurados(cfg).length
-      || Number.isInteger(cfg.estado?.registro) || Number.isInteger(cfg.alarma?.registro);
+      || Number.isInteger(cfg.estado?.registro) || Number.isInteger(cfg.alarma?.registro)
+      || Object.values(cfg.estado?.contactos || {}).some((d) => Number.isInteger(d?.registro));
     if (!hay) {
       throw new Error(
         `No hay ningún campo con dirección de registro en ${ruta}.\n` +
@@ -248,7 +287,7 @@ async function main() {
   const args = process.argv.slice(2);
 
   if (args.includes('--ejemplo')) {
-    console.log(JSON.stringify(EJEMPLO, null, 2));
+    console.log(JSON.stringify(args.includes('contactos') ? EJEMPLO_CONTACTOS : EJEMPLO, null, 2));
     return;
   }
 
@@ -257,6 +296,7 @@ async function main() {
     console.error(
       'Uso:\n' +
       '  node scripts/puente-maquina.js --ejemplo > puente-maquina.json\n' +
+      '  node scripts/puente-maquina.js --ejemplo contactos > puente-maquina.json\n' +
       '  node scripts/puente-maquina.js puente-maquina.json\n' +
       '  node scripts/puente-maquina.js puente-maquina.json --leer 0 40\n'
     );
