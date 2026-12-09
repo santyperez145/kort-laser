@@ -26,6 +26,7 @@
 
 import { partesDe, flattenPath, firmaShape } from './geometry.js';
 import { ubicarEnChapa } from './dxf-write.js';
+import { giroPermitido } from './laminado.js';
 
 /** Tolerancia para no rechazar por redondeo un layout que el motor armó. */
 export const TOLERANCIA_MM = 0.05;
@@ -187,6 +188,11 @@ export function problemasDePieza(chapa, i, shapesById = {}, opts = {}) {
   if (c.minX < margen - TOLERANCIA_MM || c.minY < margen - TOLERANCIA_MM ||
       c.maxX > chapa.w - margen + TOLERANCIA_MM || c.maxY > chapa.h - margen + TOLERANCIA_MM) {
     out.push({ tipo: 'borde', msg: `sale del margen de ${margen} mm de la chapa` });
+  }
+  // Sentido de laminado: girarla a mano no puede atravesar el grano
+  const giros = opts.giros?.[chapa.piezas[i].id];
+  if (!giroPermitido(chapa.piezas[i].rot, giros)) {
+    out.push({ tipo: 'laminado', msg: `quedaría girada contra el sentido de laminado (sólo admite ${giros.join('° / ')}°)` });
   }
 
   for (let k = 0; k < chapa.piezas.length; k++) {

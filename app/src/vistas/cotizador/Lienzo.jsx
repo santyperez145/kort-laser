@@ -15,6 +15,7 @@ import { descargarDXFItem, descargarDXFNesting } from './acciones';
 import { rellenoSinCosto, nest, intentosDeBusqueda } from '@core/nesting.js';
 import { evaluarLineaComun, explicarLineaComun } from '@core/linea-comun.js';
 import { intentar, moverPieza, girarPieza, alternarBloqueo, claveManual } from '@core/nesting-manual.js';
+import { girosDeLaminado } from '@core/laminado.js';
 import { Visor2D } from '@/componentes/visores/Visor2D';
 import { Visor3D } from '@/componentes/visores/Visor3D';
 import { VisorNesting } from '@/componentes/visores/VisorNesting';
@@ -230,8 +231,8 @@ export function Lienzo() {
     const n = r.nesting;
     const conForma = resueltos.filter((x) => x.shape);
     return n.compartido
-      ? n.miembros.map((m) => ({ id: m.id, shape: conForma[m.indice]?.shape, cantidad: m.cantidad, nombre: conForma[m.indice]?.nombre }))
-      : [{ id: 'p', shape: resuelto.shape, cantidad: r.cantidad, nombre: item.nombre }];
+      ? n.miembros.map((m) => ({ id: m.id, shape: conForma[m.indice]?.shape, cantidad: m.cantidad, nombre: conForma[m.indice]?.nombre, giros: girosDeLaminado(conForma[m.indice] || {}).giros }))
+      : [{ id: 'p', shape: resuelto.shape, cantidad: r.cantidad, nombre: item.nombre, giros: girosDeLaminado({ ...item, shape: resuelto.shape }).giros }];
   };
 
   const guardarLayout = (miembros, layout, origen) => {
@@ -276,7 +277,7 @@ export function Lienzo() {
     w.postMessage({
       items: miembros.map((m) => {
         const b = shapeBBox(m.shape);
-        return { id: m.id, nombre: m.nombre || 'Pieza', w: b.w, h: b.h, cantidad: m.cantidad, shape: m.shape };
+        return { id: m.id, nombre: m.nombre || 'Pieza', w: b.w, h: b.h, cantidad: m.cantidad, shape: m.shape, giros: m.giros };
       }),
       chapa: r.nesting.chapa,
       opts: { separacion: prod.separacionPiezas, margen: prod.margenChapa, formaReal: prod.nestingFormaReal !== false, calidad: 'maxima' },
@@ -290,6 +291,7 @@ export function Lienzo() {
     const n = r.nesting;
     const miembros = miembrosDelPrograma();
     const formas = Object.fromEntries(miembros.map((m) => [m.id, m.shape]));
+    opts.giros = Object.fromEntries(miembros.map((m) => [m.id, m.giros]));
     const layout = n.layout;
     const chapa = layout[chapaVista];
     let nueva;

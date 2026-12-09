@@ -37,6 +37,7 @@ import { anidarEnRetazo } from './nesting-retazo.js';
 import { contornoRectangular, detectarLineasComunes, ahorroDeCorte, SANGRIA_RESPALDO } from './linea-comun.js';
 import { sangria as sangriaMaquina } from './optica.js';
 import { revisarManual } from './nesting-manual.js';
+import { girosDeLaminado } from './laminado.js';
 
 /** Catálogo de acabados. Precios de referencia de tercerizadores, ago-2026. */
 export const DEFAULT_ACABADOS = [
@@ -251,6 +252,7 @@ export function planificarNesting(itemsCrudos, ctx) {
       h: m.bbox.h,
       cantidad: m.cantidad,
       shape: m.item.shape,
+      giros: girosDeLaminado(m.item).giros,
     }));
 
     let r;
@@ -275,6 +277,7 @@ export function planificarNesting(itemsCrudos, ctx) {
     if (manual) {
       const rev = revisarManual(manual, r, {
         miembros: g.miembros.map((m) => ({ id: 'i' + m.indice, shape: m.item.shape, cantidad: m.cantidad })),
+        giros: Object.fromEntries(g.miembros.map((m) => ['i' + m.indice, girosDeLaminado(m.item).giros])),
         chapa: g.chapa,
         separacion: nestOpts.separacion,
         margen: nestOpts.margen,
@@ -430,7 +433,10 @@ export function cotizarItem(item, ctx, planItem = null) {
 
   let nesting = null;
   let largoCompartido = 0;
-  const piezaNest = [{ id: 'p', nombre: item.nombre || 'Pieza', w: bbox.w, h: bbox.h, cantidad, shape }];
+  /* Sentido de laminado: limita los giros en TODOS los motores (rectangular,
+     forma real, huecos, mapa y retazo). Ver `laminado.js`. */
+  const laminado = girosDeLaminado(item, shape);
+  const piezaNest = [{ id: 'p', nombre: item.nombre || 'Pieza', w: bbox.w, h: bbox.h, cantidad, shape, giros: laminado.giros }];
   if (!compartido && cabe && sangriaLC) {
     const pegado = nest(piezaNest, chapa, { margen: prod.margenChapa, formaReal: false, separacion: sepLC, ...(retazoElegido ? { maxChapas: retazoElegido.disponibles } : {}) });
     if (pegado?.cantidadChapas && !pegado.noEntran?.length) {
@@ -470,6 +476,7 @@ export function cotizarItem(item, ctx, planItem = null) {
   if (item.nestingManual && nesting && !compartido && !usaLC && !retazoIrregular) {
     const rev = revisarManual(item.nestingManual, nesting, {
       shape, cantidad, chapa, separacion: prod.separacionPiezas, margen: prod.margenChapa,
+      giros: { p: laminado.giros },
     });
     if (rev.usar) {
       const areaChapaN = chapa.w * chapa.h;
@@ -890,6 +897,12 @@ export function cotizarItem(item, ctx, planItem = null) {
     datosPliegue,
     microUniones,
     lineaComun,
+    /* Sentido de laminado que respetó el anidado. `aviso` cuando se pidió
+       "según pliegues" y la geometría no deja uno solo: se anida libre y se
+       dice, no se elige un sentido a ojo. */
+    laminado: laminado.sentido || laminado.aviso
+      ? { sentido: laminado.sentido, porPliegues: !!laminado.porPliegues, aviso: laminado.aviso || null }
+      : null,
     alternativasGas,
     costos: {
       material: costoMaterial,

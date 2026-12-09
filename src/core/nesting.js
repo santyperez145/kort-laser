@@ -93,6 +93,16 @@ class ChapaRect {
   }
 }
 
+const puedeDerecha = (giros) => giros.some((g) => (((g % 180) + 180) % 180) === 0);
+const puedeGirada = (giros) => giros.some((g) => (((g % 180) + 180) % 180) === 90);
+
+/** Una pieza que sólo puede ir girada se busca con la caja traspuesta. */
+function buscarRect(ch, pieza) {
+  if (!pieza.soloGirada) return ch.buscarPosicion(pieza.w, pieza.h, pieza.rotable);
+  const pos = ch.buscarPosicion(pieza.h, pieza.w, false);
+  return pos ? { ...pos, rot: true } : null;
+}
+
 function nestRectangular(items, chapa, opts) {
   const margen = opts.margen ?? 10;
   const sep = opts.separacion ?? 5;
@@ -108,7 +118,10 @@ function nestRectangular(items, chapa, opts) {
         hReal: it.h,
         w: it.w + sep,
         h: it.h + sep,
-        rotable: it.rotable !== false,
+        /* Sentido de laminado: a una caja le da lo mismo 0° que 180°, así que
+           alcanza con saber si puede ir derecha, girada o las dos. */
+        rotable: it.rotable !== false && (!it.giros || (puedeDerecha(it.giros) && puedeGirada(it.giros))),
+        soloGirada: it.rotable !== false && !!it.giros && !puedeDerecha(it.giros) && puedeGirada(it.giros),
       });
     }
   }
@@ -128,7 +141,7 @@ function nestRectangular(items, chapa, opts) {
   for (const pieza of cola) {
     let colocada = false;
     for (const ch of chapas) {
-      const pos = ch.buscarPosicion(pieza.w, pieza.h, pieza.rotable);
+      const pos = buscarRect(ch, pieza);
       if (pos) {
         ch.colocar({ ...pos, id: pieza.id, nombre: pieza.nombre, wReal: pieza.wReal, hReal: pieza.hReal });
         colocada = true;
@@ -141,7 +154,7 @@ function nestRectangular(items, chapa, opts) {
       continue;
     }
     const ch = new ChapaRect(chapa.w, chapa.h, margen);
-    const pos = ch.buscarPosicion(pieza.w, pieza.h, pieza.rotable);
+    const pos = buscarRect(ch, pieza);
     if (!pos) {
       noEntran.push(pieza);
       continue;
@@ -576,8 +589,13 @@ function nestFormaReal(items, chapa, opts) {
   /* Media separación por pieza, hacia los costados (en columnas) Y hacia
      arriba y abajo (en mm). Con `round` la de los costados podía quedar
      corta (8 mm a 3,3 mm por columna daba 6,7); con `ceil` nunca es menos. */
-  const gapPx = Math.max(1, Math.ceil(sep / 2 / res - 1e-9));
-  const medioSepY = sep / 2;
+  /* El contorno se aplana en cuerdas, y una cuerda queda ADENTRO del arco: en
+     un disco de R200 aplanado a 0,4 mm la pieza de al lado quedaba a 4,65 mm
+     en vez de 5. Se aplana fino y se suma esa flecha a la media separación:
+     así la luz se cumple contra el arco real, no contra el polígono. */
+  const tolAplanado = Math.min(0.1, res / 4);
+  const gapPx = Math.max(1, Math.ceil((sep / 2 + tolAplanado) / res - 1e-9));
+  const medioSepY = sep / 2 + tolAplanado;
 
   /**
    * Ángulos a probar. Los múltiplos de 90 son los que el taller acepta sin
@@ -601,7 +619,7 @@ function nestFormaReal(items, chapa, opts) {
       : esMultiParte(it.shape)
         ? rectanguloDe(shapeBBox(it.shape))
         : it.shape
-          ? flattenPath(it.shape.outer, Math.min(0.4, res / 4))
+          ? flattenPath(it.shape.outer, tolAplanado)
           : null;
     if (!base) return null; // sin geometría no hay forma real
 
@@ -612,8 +630,15 @@ function nestFormaReal(items, chapa, opts) {
     const esCircular = esCasiCircular(base);
 
     let angulos;
-    const elegidos = opts.rotacionesPorItem?.[it.id];
+    let elegidos = opts.rotacionesPorItem?.[it.id];
+    // Sentido de laminado: manda sobre todo lo demás, también sobre los giros
+    // que pruebe la búsqueda
+    if (it.giros?.length && it.rotable !== false) {
+      const sirven = (elegidos || []).filter((g) => it.giros.includes(g));
+      elegidos = sirven.length ? sirven : [...it.giros];
+    }
     if (it.rotable === false) angulos = [0];
+    else if (it.giros?.length) angulos = [...elegidos];
     else if (esCircular) angulos = [0];
     // La búsqueda de `optimizarNesting` prueba juegos de giros por pieza
     else if (elegidos?.length) angulos = [...elegidos];
@@ -747,7 +772,7 @@ const cacheNest = new Map();
 /** Firma de un ítem: lo que lo hace distinto a los ojos del anidador. */
 function firmaItem(i) {
   const geo = i.shape ? firmaShape(i.shape) : i.poly ? 'p' + i.poly.length + ':' + i.poly.flat().join(',') : '-';
-  return [i.id, i.w, i.h, i.cantidad, i.rotable, i.areaReal, geo].join('|');
+  return [i.id, i.w, i.h, i.cantidad, i.rotable, i.areaReal, geo, (i.giros || []).join(',')].join('|');
 }
 
 function claveDeAnidado(items, chapa, opts) {
@@ -991,7 +1016,9 @@ function cerrarAnidado(r, items, chapa, opts, { calidad, intentos }) {
   if (opts.usarHuecos === false || !items.some((i) => i.shape)) return base;
   try {
     const formas = new Map(items.filter((i) => i.shape).map((i) => [i.id, i.shape]));
+    const girosPorItem = Object.fromEntries(items.filter((i) => i.giros?.length).map((i) => [i.id, i.giros]));
     const { resultado } = aprovecharHuecos(base, formas, {
+      girosPorItem,
       separacion: opts.separacion,
       resolucion: opts.resolucionHuecos ?? 2,
       minLado: opts.minLadoHueco ?? 25,

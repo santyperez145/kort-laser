@@ -442,6 +442,26 @@ la máscara no pisa nada.
 Queda para más adelante un NFP poligonal exacto (sumas de Minkowski): ganaría
 la media diagonal de celda que hoy se regala por lado.
 
+### ✅ 1.16 Sentido de laminado
+
+`src/core/laminado.js`. El ítem puede fijar el grano: `laminado: 'x'` (el
+eje X del dibujo a lo largo de la chapa, giros 0°/180°), `'y'` (90°/270°) o
+`'pliegues'` (el grano atravesado a todos los pliegues; si hay pliegues en las
+dos direcciones se anida libre y se avisa, no se elige a ojo). Lo respetan
+todos los caminos: motor rectangular (una caja que sólo puede ir girada se
+busca traspuesta), forma real, "Buscar mejor", mapa de ocupación, huecos,
+retazos y el editor a mano, que rechaza el giro y lo dice. La cotización lo
+devuelve en `r.laminado`.
+
+De paso se arreglaron dos promesas falsas del anidado:
+
+- `aprovecharHuecos` ponía las piezas de forma real con la caja ya girada y
+  `rot 0`: en el DXF quedaban acostadas y se encimaban.
+- El motor por perfil medía la luz contra el contorno aplanado. La cuerda
+  queda adentro del arco: junto a un disco de R200 la pieza vecina quedaba a
+  4,65 mm en vez de 5. Ahora se aplana a 0,1 mm y esa flecha se suma a la
+  media separación.
+
 ### ✅ 1.2 Corte en línea común
 
 **Hecho el 2026-12-09.** El ítem tiene la opción *Cortar en línea común*,
