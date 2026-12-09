@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import { Ruler, Box, Grid3x3, Download, Route, Frame, Grid2x2, Gift, Loader2, Combine, Puzzle, Move, RotateCcw, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
+import { Ruler, Box, Grid3x3, Download, Route, Frame, Grid2x2, Gift, Loader2, Combine, Puzzle, Move, RotateCcw, ChevronLeft, ChevronRight, Sparkles, PlayCircle } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { usarCotizador } from './contexto';
@@ -19,6 +19,7 @@ import { girosDeLaminado } from '@core/laminado.js';
 import { Visor2D } from '@/componentes/visores/Visor2D';
 import { Visor3D } from '@/componentes/visores/Visor3D';
 import { VisorNesting } from '@/componentes/visores/VisorNesting';
+import { SimuladorCorte } from '@/componentes/visores/SimuladorCorte';
 import { Panel, PanelCab, PanelCuerpo, Vacio } from '@/componentes/ui/panel';
 import { Boton } from '@/componentes/ui/boton';
 import {
@@ -201,6 +202,23 @@ export function Lienzo() {
      que devolvió. Sólo para ítems que se anidan solos: el layout de un grupo
      es de todos los ítems y moverlo desde uno sería pisar a los demás. */
   const [editando, setEditando] = useState(false);
+
+  /* Las formas que van en la chapa simulada. En una chapa compartida el
+     layout trae piezas de otros ítems ('i' + índice): sin sus formas la
+     simulación mostraría la chapa a medio cortar. Sin micro-uniones aplicadas
+     a propósito: se pasan aparte para que el simulador sepa qué pieza queda
+     sujeta, y el contorno sigue cerrado para ubicar su entrada. */
+  const simulacion = useMemo(() => {
+    if (!r?.nesting?.layout?.length || !resuelto?.shape) return { formas: {}, microUniones: [] };
+    if (!r.nesting.compartido) return { formas: { p: resuelto.shape }, microUniones: r.microUniones?.activa ? ['p'] : [] };
+    const formas = {}, microUniones = [];
+    (resueltos || []).forEach((x, k) => {
+      if (!x?.shape) return;
+      formas['i' + k] = x.shape;
+      if (coti?.items?.[k]?.microUniones?.activa) microUniones.push('i' + k);
+    });
+    return { formas, microUniones };
+  }, [r, resuelto, resueltos, coti]);
   const [chapaVista, setChapaVista] = useState(0);
   const totalChapasVista = r?.nesting?.layout?.length || 0;
   useEffect(() => {
@@ -413,6 +431,7 @@ export function Lienzo() {
               <Pestania value="2d"><Ruler />Plano 2D</Pestania>
               <Pestania value="3d"><Box />Modelo 3D</Pestania>
               <Pestania value="nest"><Grid3x3 />Nesting</Pestania>
+              <Pestania value="sim" data-prueba="pestania-simulacion"><PlayCircle />Simulación</Pestania>
             </ListaPestanias>
           </PanelCab>
 
@@ -499,6 +518,21 @@ export function Lienzo() {
                     Otros {r.nesting.itemsEnGrupo - 1} ítem(s) de la misma chapa
                   </span>
                 </div>
+              ) : null}
+            </ContenidoPestania>
+
+            <ContenidoPestania value="sim">
+              {pestania === 'sim' ? (
+                <SimuladorCorte
+                  chapa={r?.nesting?.layout?.[chapaVista < totalChapasVista ? chapaVista : 0]}
+                  shapesById={simulacion.formas}
+                  microUniones={simulacion.microUniones}
+                  material={material}
+                  espesor={item?.espesor}
+                  gas={r?.gasTipo || undefined}
+                  maquina={laser}
+                  alto={ALTO}
+                />
               ) : null}
             </ContenidoPestania>
           </PanelCuerpo>

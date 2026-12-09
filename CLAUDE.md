@@ -570,6 +570,16 @@ por ocupar la máquina, y el aviso es de error.
   calor compara dos órdenes de la misma chapa: no mostrarlo en °C. No toca el
   precio.
 
+- **La simulación de corte no es otro precio.** `simulacion-corte.js` recorre
+  UNA chapa en el orden del DXF (`ordenTermico` + `entradasDeChapa`) y separa
+  rápidos, perforaciones, entradas y corte. Corte y perforación usan
+  `simularContorno` y `pierceTime`, los mismos del cotizador: hay un test que
+  fija que suman igual. No mueve ningún número cobrado. El riesgo de vuelco
+  sale del paso de listones (`maquina.pasoListones`, 🟡 100 mm estimado) mirando
+  el LADO de la pieza, no su posición, porque no se sabe dónde cae el primer
+  listón; "choque" es una pieza con riesgo de vuelco que recibe un rápido
+  posterior por encima. Una pieza con micro-uniones cuenta como sujeta.
+
 - **Las entradas nunca se inventan.** `entradas.js` perfora en el descarte
   (adentro del agujero, afuera del contorno) y, en una chapa anidada, sin
   tocar otra pieza. Si no hay lugar devuelve `tipo: null` con el motivo; no

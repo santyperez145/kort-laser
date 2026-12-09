@@ -44,6 +44,7 @@ const TECNICOS = {
     { k: 'tiempoCargaChapa', txt: 'Carga/descarga de chapa', u: 's' },
     { k: 'tiempoSetupPrograma', txt: 'Setup de programa', u: 's' },
     { k: 'tiempoDescarga', txt: 'Retiro por pieza', u: 's' },
+    { k: 'pasoListones', txt: 'Paso de listones de la mesa (medilo: 100 es estimado)', u: 'mm' },
   ],
   plegadora: [
     { k: 'toneladas', txt: 'Tonelaje', u: 't' },

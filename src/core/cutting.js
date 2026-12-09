@@ -47,6 +47,9 @@ export const DEFAULT_MACHINE = {
   tiempoCargaChapa: 90, // s por chapa (carga + descarga, sin cambiador de palet)
   tiempoSetupPrograma: 180, // s por programa nuevo
   tiempoDescarga: 1.5, // s por pieza (sacar y apilar)
+  // 🟡 Estimado: distancia entre listones de la mesa. Decide qué pieza
+  // suelta cae o se inclina (simulacion-corte.js); no toca ningún precio.
+  pasoListones: 100, // mm
   eficiencia: 0.92, // micro-paradas, limpieza de boquilla, verificación
   participacionEstructura: 60, // % de la estructura del taller que absorbe
 
