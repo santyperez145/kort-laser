@@ -100,6 +100,12 @@ Y cuatro que generan o traen geometría:
 - `variantes.js` — las medidas normalizadas del catálogo (bridas DIN 2576,
   caños en pulgadas, bandejas IEC, rack 19″). No son piezas nuevas: son tablas
   de cotas sobre las familias que ya existen.
+- `productos.js` — el diseñador de productos (por ahora, gabinete metálico):
+  de ancho × alto × profundidad arma la lista de piezas de la biblioteca
+  (cuerpo, tapas, puerta, placa) con sus cotas. Igual que `variantes.js`, no
+  crea piezas ni precios: cada pieza entra como un ítem y la cotiza el
+  cotizador. Elige cuerpo de una pieza o U + techo y piso según la mesa, y lo
+  dice. Los accesorios (bisagras, cerradura) van en lista SIN precio.
 - `vectorizar.js` — de una FOTO o escaneo de un plano saca el contorno y sus
   agujeros. **No adivina la escala**: la pone una persona diciendo cuánto mide
   algo del dibujo. Inventarla sería cotizar una pieza que no es la pedida.
@@ -632,6 +638,12 @@ por ocupar la máquina, y el aviso es de error.
 - **No abrir SVG ni HEIC como planos.** La entrada se limita a JPG, PNG, WebP
   y PDF de hasta 8 MB. PDF.js debe quedar en una versión sin vulnerabilidades
   conocidas y cargarse de forma diferida: sólo un PDF escaneado lo necesita.
+
+- **La bandeja de la biblioteca va en cotas EXTERIORES.** Su desarrollo
+  descuenta la deducción de pliegue, que se define sobre cotas exteriores,
+  pero la etiqueta decía "Largo interior": quien cargaba la medida de adentro
+  recibía una caja 2 × espesor más chica. Se corrigió la etiqueta, no la
+  cuenta, y el visor 3D recibe la medida interior como la tapa con pestañas.
 
 - **Un DXF sucio cotiza mal en silencio.** Un rectángulo dibujado dos veces
   se leía como dos partes encimadas y cobraba el corte al doble; UNA línea
