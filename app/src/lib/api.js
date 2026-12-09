@@ -18,12 +18,21 @@ async function pedir(url, opciones = {}) {
   });
   if (!res.ok) {
     let msg = `Error ${res.status}`;
+    let codigo = null;
     try {
-      msg = (await res.json()).error || msg;
+      const cuerpo = await res.json();
+      msg = cuerpo.error || msg;
+      codigo = cuerpo.codigo || null;
     } catch {
       /* el servidor devolvió algo que no es JSON: queda el código */
     }
-    throw new Error(msg);
+    const error = new Error(msg);
+    error.status = res.status;
+    error.codigo = codigo;
+    // Se perdió el acceso a mitad de uso (cambiaron la clave): la app vuelve
+    // a la pantalla de clave en vez de mostrar errores sueltos en cada vista.
+    if (codigo === 'clave-requerida') window.dispatchEvent(new CustomEvent('kort-clave-requerida'));
+    throw error;
   }
   return res.json();
 }

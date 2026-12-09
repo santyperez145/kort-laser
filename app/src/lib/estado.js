@@ -24,6 +24,7 @@ export const usarEstado = create((set, get) => ({
   calibracion: null,
   listo: false,
   errorConexion: null,
+  requiereClave: false,
 
   async cargar() {
     try {
@@ -42,10 +43,10 @@ export const usarEstado = create((set, get) => ({
         config, materiales, maquinas, retazos: Array.isArray(retazos) ? retazos : [], clientes,
         ordenes: Array.isArray(ordenes) ? ordenes : [],
         calibracion: calibrar(ordenes),
-        listo: true, errorConexion: null,
+        listo: true, errorConexion: null, requiereClave: false,
       });
     } catch (e) {
-      set({ listo: false, errorConexion: e.message });
+      set({ listo: false, errorConexion: e.message, requiereClave: e.codigo === 'clave-requerida' });
       throw e;
     }
   },

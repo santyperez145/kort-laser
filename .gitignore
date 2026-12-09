@@ -15,6 +15,8 @@ data/*.db-shm
 data/backups/
 data/legado/
 data/*.json
+# La clave del taller para tablets y otras PC (src/server/acceso.js).
+data/clave-taller.txt
 !data/.gitkeep
 
 # Archivos generados (PDF de presupuestos, DXF para la máquina)
@@ -27,8 +29,8 @@ tests/salida-*.dxf
 tests/.tmp-db/
 
 # ── SECRETOS ──────────────────────────────────────────────────────
-# Hoy el sistema no usa ninguno: no hay claves de API, ni servicios
-# externos, ni login. La única variable de entorno es PORT.
+# Hoy los únicos son la clave del taller (data/clave-taller.txt o
+# KORT_CLAVE) y el token de telemetría (KORT_MACHINE_TOKEN).
 # Esto está por si algún día se agrega (por ejemplo el certificado de
 # ARCA para factura electrónica). El repositorio es PÚBLICO: un secreto
 # commiteado acá queda expuesto para siempre, aunque después se borre.

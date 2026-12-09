@@ -153,6 +153,27 @@ es stock confiable. La clave `OT:id:programa:chapa` evita duplicados si se
 reintenta una respuesta perdida; una confirmación diferente exige corrección
 explícita y nunca reemplaza trazabilidad en silencio.
 
+### Acceso: esta PC sin clave, la LAN con clave, Vercel sin escritura
+
+`src/server/acceso.js`. Antes cualquiera en la red podía reemplazar la base
+con `POST /api/respaldo`. Ahora:
+
+- **Local = IP de loopback Y `Host` local** (`localhost`, `127.0.0.1`,
+  `[::1]`). Mirar sólo la IP deja pasar DNS rebinding: una página ajena hace
+  que el navegador de esta PC le pegue a 127.0.0.1 con su propio dominio.
+- **Todo lo demás** (`/api` y `/salidas`) exige la cookie `kort_acceso`, que
+  se obtiene con `POST /api/acceso {clave}`. La cookie es un HMAC de la clave,
+  HttpOnly y SameSite=Strict. 10 claves malas en 10 minutos → 429.
+- La clave sale de `KORT_CLAVE` o de `data/clave-taller.txt`; si no hay, **se
+  genera**: la LAN nunca queda abierta por no haberla configurado.
+- `POST /api/telemetria` sigue con su propio token (`KORT_MACHINE_TOKEN`) o
+  sólo local: el puente no maneja cookies.
+- **`X-KORT-Operario` no es identidad**: lo escribe el navegador. Es para la
+  bitácora. No usarlo para decidir permisos.
+- **Con `VERCEL=1` se rechaza toda escritura (503)** salvo
+  `KORT_PERMITIR_EFIMERO=1`: la base está en `/tmp` y se pierde sola. Ahí
+  tampoco existe "esta PC": todo pide clave.
+
 ## Invariantes que no se pueden romper
 
 Estas cuatro cosas, si se rompen, hacen que el sistema cotice mal en silencio.
@@ -332,6 +353,12 @@ por ocupar la máquina, y el aviso es de error.
   con dos agujeros da seis contornos, los agujeros se vuelven piezas y el
   largo de corte sale al doble. Y hay que tomar la línea MEDIA: quedarse con
   el borde externo hace la pieza un ancho de línea más grande.
+
+- **`Number(null)`, `Number('')` y `Number(false)` dan 0.** En telemetría eso
+  convertía "el puente no tiene ese registro" en el cabezal en el cero de
+  máquina y la potencia en 0 W. `opcional()` sólo acepta números o texto no
+  vacío, y en el servidor `z.coerce.number()` va dentro de `lecturaOpcional`
+  por lo mismo. Un dato ausente es `null` y el gráfico deja el hueco.
 
 - **`PUT /api/config` FUSIONA, no reemplaza.** Reemplazaba: mandar sólo
   `{comercial:{margen:50}}` borraba empresa, producción y estructura de costos,

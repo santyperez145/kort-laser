@@ -62,7 +62,7 @@ export function VistaMaquinaEnVivo() {
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <Kpi titulo="Estado actual" valor={estadoTexto} detalle={r?.conectada ? `última muestra hace ${num(r.edadSeg, 0)} s` : 'sin telemetría reciente'} Icono={Activity} />
       <Kpi titulo="Programa" valor={u?.programa || '—'} detalle={u?.ordenId ? `OT ${u.ordenId}` : 'sin OT asociada'} Icono={PlayCircle} />
-      <Kpi titulo="Avance" valor={u ? pct(u.progreso, 0) : '—'} detalle={u?.gas ? `gas ${u.gas}` : 'sin dato de proceso'} Icono={Gauge} />
+      <Kpi titulo="Avance" valor={u?.progreso != null ? pct(u.progreso, 0) : '—'} detalle={u?.gas ? `gas ${u.gas}` : 'sin dato de proceso'} Icono={Gauge} />
       <Kpi titulo="Disponibilidad observada" valor={r?.disponibilidad == null ? '—' : pct(r.disponibilidad * 100, 1)} detalle="produciendo ÷ tiempo conectado planificado" Icono={Cpu} />
     </div>
 

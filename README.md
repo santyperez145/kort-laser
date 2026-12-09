@@ -326,11 +326,28 @@ generan solos el formulario, el 2D, el 3D, el DXF y la cotización:
 
 ---
 
+## Abrirlo desde una tablet u otra PC
+
+La PC donde corre el servidor entra directo. Cualquier otro equipo de la red
+pide **la clave del taller** una sola vez: aparece en la ventana del servidor
+al arrancar y queda guardada en `data/clave-taller.txt`. Para cambiarla,
+borrá ese archivo y reiniciá (se genera otra), o fijala con la variable
+`KORT_CLAVE`. Al cambiarla, todos los equipos la vuelven a pedir.
+
+El nombre del operario que se elige en la interfaz es una etiqueta para la
+bitácora, no un usuario: cualquiera con la clave puede escribir otro.
+
+**No uses el despliegue de Vercel con datos reales.** Ahí la base vive en
+`/tmp` y se borra sola; por eso ese despliegue rechaza todo lo que sea
+guardar.
+
 ## Problemas frecuentes
 
 | Síntoma | Qué pasa |
 |---|---|
 | "El puerto 4321 ya está en uso" | El sistema ya está abierto en otra ventana. Andá a <http://localhost:4321>. |
+| La tablet pide "Clave del taller" | Es lo esperado fuera de la PC del servidor. La clave está en la ventana del servidor y en `data/clave-taller.txt`. |
+| "Este despliegue no guarda datos" | Estás en Vercel. Usá KORT en la PC del taller. |
 | "No se encontró Node.js" | Instalá Node.js LTS desde nodejs.org y volvé a hacer doble clic. |
 | "Falta la librería /lib/..." | Corré `npm install` una vez en la carpeta del proyecto. |
 | El visor 3D queda en blanco | La PC no tiene WebGL habilitado. El plano 2D y el nesting funcionan igual. |

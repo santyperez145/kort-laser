@@ -11,6 +11,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import {
+  esPedidoLocal, nombreDeHost, generarClave, normalizarClave, tokenDeAcceso, igualesSeguro,
+  leerCookie, cargarClave, crearFreno,
+} from '../src/server/acceso.js';
 
 import {
   rect, circle, slot, polyline, makeShape, shapeArea, shapeCutLength,
@@ -5148,6 +5154,150 @@ test('SQLite persiste y recupera las muestras de máquina', () => {
   assert.equal(leidas.length, 1);
   assert.equal(leidas[0].programa, 'NEST-42');
   assert.ok(dbt.exportarTodo().telemetria.length >= 1, 'el respaldo incluye una ventana de telemetría');
+});
+
+test('un dato ausente de telemetría queda null y no se vuelve cero', () => {
+  // El puente manda null para cada registro sin configurar. Number(null) es 0:
+  // antes el cabezal aparecía en el cero de máquina y la potencia en 0 W.
+  const m = normalizarMuestra({
+    estado: 'produciendo', posicion: { x: null, y: 120, z: '' },
+    laser: { potenciaW: null, potencia_w: null, tempC: 24, horasEmitiendo: false },
+    potenciaPct: null, velocidadMMMin: '', progreso: undefined, piezasBuenas: null,
+  });
+  assert.deepEqual(m.posicion, { x: null, y: 120, z: null });
+  assert.equal(m.laser.potenciaW, null);
+  assert.equal(m.laser.tempC, 24);
+  assert.equal(m.laser.horasEmitiendo, null, 'un booleano no es una lectura');
+  assert.equal(m.potenciaPct, null);
+  assert.equal(m.velocidadMMMin, null);
+  assert.equal(m.progreso, null);
+  assert.equal(m.piezasBuenas, null);
+  // Los ceros de verdad se conservan: 0 mm es el cero de máquina.
+  const cero = normalizarMuestra({ estado: 'inactiva', posicion: { x: 0, y: '0' }, potenciaPct: 0 });
+  assert.deepEqual(cero.posicion, { x: 0, y: 0, z: null });
+  assert.equal(cero.potenciaPct, 0);
+});
+
+test('sin coordenadas no se dibuja un recorrido en el cero de máquina', () => {
+  const muestras = [0, 1, 2].map((i) => ({
+    fecha: new Date(Date.UTC(2026, 7, 22, 12, 0, i)).toISOString(),
+    estado: 'produciendo', posicion: { x: null, y: null, z: null },
+  }));
+  assert.equal(recorridoCabezal(muestras).length, 0);
+});
+
+test('la serie reducida promedia sólo las lecturas que existen', () => {
+  const muestras = Array.from({ length: 4 }, (_, i) => ({
+    fecha: new Date(Date.UTC(2026, 7, 22, 12, 0, i)).toISOString(),
+    estado: 'produciendo', potenciaPct: i < 2 ? 60 : null, velocidadMMMin: null,
+  }));
+  const serie = serieTelemetria(muestras, 2);
+  assert.equal(serie[0].potenciaPct, 60, 'promediar el null como 0 daría 30');
+  assert.equal(serie[1].potenciaPct, null, 'sin lecturas queda el hueco');
+  assert.equal(serie[0].velocidadMMMin, null);
+});
+
+test('sin contador de rechazadas no se inventa 100 % de calidad', () => {
+  const r = resumirTelemetria([{ fecha: '2026-08-22T12:00:00Z', estado: 'produciendo', piezasBuenas: 10 }],
+    new Date('2026-08-22T12:00:05Z'));
+  assert.equal(r.calidad, null);
+  const r2 = resumirTelemetria([{ fecha: '2026-08-22T12:00:00Z', estado: 'produciendo', piezasBuenas: 9, piezasRechazadas: 1 }],
+    new Date('2026-08-22T12:00:05Z'));
+  cerca(r2.calidad, 0.9);
+});
+
+grupo('Acceso a la API');
+
+test('esta PC es loopback Y nombre local; un dominio ajeno no lo es aunque la IP sea local', () => {
+  assert.equal(esPedidoLocal({ ip: '127.0.0.1', host: 'localhost:4321' }), true);
+  assert.equal(esPedidoLocal({ ip: '::1', host: '[::1]:4321' }), true);
+  assert.equal(esPedidoLocal({ ip: '::ffff:127.0.0.1', host: '127.0.0.1' }), true);
+  assert.equal(esPedidoLocal({ ip: '127.0.0.1', host: 'atacante.example' }), false, 'DNS rebinding');
+  assert.equal(esPedidoLocal({ ip: '192.168.1.20', host: 'localhost:4321' }), false);
+  assert.equal(esPedidoLocal({ ip: '127.0.0.1', host: 'localhost', enVercel: true }), false);
+  assert.equal(nombreDeHost('LocalHost:5173'), 'localhost');
+});
+
+test('la clave se tipea como venga y la cookie nunca la lleva', () => {
+  const clave = generarClave();
+  assert.match(clave, /^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$/);
+  assert.equal(normalizarClave(' abcde-fghjk '), 'ABCDEFGHJK');
+  assert.equal(tokenDeAcceso('abcde fghjk'), tokenDeAcceso('ABCDE-FGHJK'));
+  assert.ok(!tokenDeAcceso(clave).includes(normalizarClave(clave)));
+  assert.equal(igualesSeguro('a', 'a'), true);
+  assert.equal(igualesSeguro('a', 'ab'), false);
+  assert.equal(leerCookie('x=1; kort_acceso=abc; y=2', 'kort_acceso'), 'abc');
+  assert.equal(leerCookie('', 'kort_acceso'), null);
+});
+
+test('la clave se genera una vez, se guarda y KORT_CLAVE manda', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kort-clave-'));
+  try {
+    const a = cargarClave(dir, {});
+    assert.equal(a.origen, 'generada');
+    assert.equal(cargarClave(dir, {}).clave, a.clave, 'reiniciar no cambia la clave de las tablets');
+    assert.equal(cargarClave(dir, { KORT_CLAVE: 'MIA-123' }).clave, 'MIA-123');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('el freno corta después de 10 intentos y se libera con el tiempo', () => {
+  let t = 0;
+  const f = crearFreno({ maximo: 10, ventanaMs: 1000, ahora: () => t });
+  for (let i = 0; i < 10; i++) f.fallo('ip');
+  assert.equal(f.bloqueado('ip'), true);
+  assert.equal(f.bloqueado('otra'), false);
+  t = 2000;
+  assert.equal(f.bloqueado('ip'), false);
+});
+
+/* El servidor real, en un proceso aparte: server.js decide en el import si
+   está en Vercel. Lo que se fija acá es lo que le pasaba a la LAN antes:
+   cualquiera podía reemplazar la base con POST /api/respaldo. */
+const servidorTaller = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'acceso-servidor.mjs')],
+  { env: { ...process.env, VERCEL: '', KORT_CLAVE: '' }, encoding: 'utf8' }));
+const servidorVercel = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'acceso-servidor.mjs')],
+  { env: { ...process.env, VERCEL: '1' }, encoding: 'utf8' }));
+
+test('la LAN sin clave no lee, no escribe ni baja PDF; esta PC sí', () => {
+  const t = servidorTaller;
+  assert.equal(t.localGet.status, 200);
+  assert.equal(t.escrituraLocal.status, 200);
+  for (const k of ['lanGet', 'rebindGet', 'lanRespaldo', 'lanSalidas', 'lanCookieFalsa']) {
+    assert.equal(t[k].status, 401, k);
+    assert.equal(t[k].codigo, 'clave-requerida', k);
+  }
+  assert.equal(t.claveGenerada, true, 'sin KORT_CLAVE se genera una: la LAN nunca queda abierta');
+});
+
+test('con la clave la tablet entra con una cookie HttpOnly y SameSite=Strict', () => {
+  const t = servidorTaller;
+  assert.equal(t.claveMala.status, 401);
+  assert.equal(t.claveBuena.status, 200);
+  assert.match(t.claveBuena.cookie, /HttpOnly/);
+  assert.match(t.claveBuena.cookie, /SameSite=Strict/);
+  assert.equal(t.lanConCookie.status, 200);
+  assert.equal(t.escrituraConCookie.status, 200);
+  assert.equal(t.frenado.status, 429, 'diez errores seguidos frenan aunque después venga la buena');
+});
+
+test('la telemetría sólo entra desde el puente local y un vacío por HTTP sigue siendo null', () => {
+  const t = servidorTaller;
+  assert.equal(t.telemetriaLan.status, 403);
+  assert.equal(t.telemetriaRebind.status, 403);
+  assert.equal(t.telemetriaLocal.status, 201);
+  assert.deepEqual(t.telemetriaLocal.json.posicion, { x: null, y: 120, z: null });
+  assert.equal(t.telemetriaLocal.json.laser.potenciaW, null);
+});
+
+test('en Vercel no se guarda nada y nadie entra sin clave', () => {
+  const v = servidorVercel;
+  assert.equal(v.localGet.status, 401, 'en Vercel no existe "esta PC"');
+  assert.equal(v.lanAcceso.json.escrituraEfimera, true);
+  assert.equal(v.lanConCookie.status, 200, 'leer con clave sí');
+  assert.equal(v.escrituraConCookie.status, 503);
+  assert.equal(v.escrituraConCookie.codigo, 'almacenamiento-efimero');
 });
 
 grupo('Producción y clasificación de taller');
