@@ -369,8 +369,9 @@ export function Lienzo() {
                   : ''}
               </p>
               <p className="mt-1.5 opacity-70 text-[11px]">
-                No está aplicado al precio: el sistema cotiza el anidado normal hasta que el taller
-                confirme que lo va a hacer así.
+                {r?.lineaComun?.aplicada
+                  ? 'Ya está aplicado al precio de este ítem.'
+                  : 'No está aplicado al precio: activá «Cortar en línea común» en el ítem cuando el taller confirme que lo va a hacer así.'}
               </p>
             </>
           )}

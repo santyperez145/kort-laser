@@ -22,6 +22,7 @@ import { DEFAULT_ACABADOS, DEFAULT_PROCESOS } from '@core/pricing.js';
 import { GASES, gasesDisponibles, gasRecomendado } from '@core/materials.js';
 import { matrizRecomendada, MATRICES_V } from '@core/bending.js';
 import { shapeBBox } from '@core/geometry.js';
+import { fmtTiempo } from '@core/cutting.js';
 
 /* ------------------------------------------------------------------ */
 /* Campo genérico a partir de la definición de la pieza                */
@@ -235,6 +236,29 @@ export function Parametros() {
             </Opcion>
           </Selector>
         </Campo>
+
+        {/* Línea común: decisión de producción, apagada por defecto. Se
+            descuenta del precio sólo cuando quien cotiza la pide, porque el
+            taller tiene que anidar pegado de verdad para que el ahorro exista. */}
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-borde px-3 py-2.5">
+          <input
+            type="checkbox"
+            data-prueba="linea-comun"
+            checked={item.lineaComun === true}
+            onChange={(e) => actualizarItem(sel, { lineaComun: e.target.checked })}
+            className="mt-0.5 size-4 accent-corte-500 cursor-pointer"
+          />
+          <span className="min-w-0">
+            <span className="text-[13px] font-medium">Cortar en línea común</span>
+            <span className="mt-0.5 block text-[11.5px] leading-snug text-suave">
+              {r?.lineaComun?.aplicada
+                ? `Se cortan ${num(r.lineaComun.largoCompartidoMM / 1000, 2)} m una sola vez: ${fmtTiempo(r.lineaComun.ahorroSegundos)} menos de máquina. ${r.lineaComun.avisos.join(' ')}`
+                : r?.lineaComun?.motivo
+                  ? `No se aplica: ${r.lineaComun.motivo}.`
+                  : 'Piezas rectangulares pegadas a una sangría: el borde del medio se corta una vez. Salen unidas y se separan a mano.'}
+            </span>
+          </span>
+        </label>
 
         {/* Cómo se corta la chapa. El desarrollo de una pieza plegada suele
             ser un rectángulo pelado, y cortarlo con el láser es pagar fuente,

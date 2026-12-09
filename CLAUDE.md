@@ -495,6 +495,16 @@ por ocupar la máquina, y el aviso es de error.
   30 % más corta que la pedida. Hay un test que verifica las cuatro esquinas
   contra el radio útil.
 
+- **La línea común se cobra sólo si el ítem la pide, y a la velocidad de
+  tabla.** `item.lineaComun === true` anida pegado a una sangría con el motor
+  rectangular y descuenta el tramo compartido UNA vez. Descontarlo a la
+  velocidad media de la pieza (que incluye esquinas y agujeros) promete más
+  ahorro del que hay; a la nominal es un piso. El motor rectangular cuenta
+  como usada la caja con agujeros incluidos: en ese camino el material se mide
+  con el área neta, o pedir línea común subía el precio por cambiar de motor
+  (lo atrapó el e2e). El DXF no abre contornos: marca los tramos en la capa
+  `LINEA_COMUN` y los contornos siguen cerrados.
+
 - **El multi-arranque del nesting DEBE incluir la variante conservadora.**
   Elegir la rotación pieza por pieza es óptimo localmente y peor en conjunto:
   en un trapecio entraban 59 piezas contra 69 del método anterior. Tener la

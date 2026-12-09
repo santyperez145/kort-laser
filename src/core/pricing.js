@@ -33,6 +33,8 @@ import { factorPara } from './calibracion.js';
 import { DEFAULT_GUILLOTINA, compararConLaser, tiempoGuillotina } from './guillotina.js';
 import { planificarMicroUniones } from './micro-uniones.js';
 import { candidatosRetazo } from './retazos.js';
+import { contornoRectangular, detectarLineasComunes, ahorroDeCorte, SANGRIA_RESPALDO } from './linea-comun.js';
+import { sangria as sangriaMaquina } from './optica.js';
 
 /** Catálogo de acabados. Precios de referencia de tercerizadores, ago-2026. */
 export const DEFAULT_ACABADOS = [
@@ -211,6 +213,10 @@ export function planificarNesting(itemsCrudos, ctx) {
     // Un retazo es un recurso fisico seleccionado para ese item: no se mezcla
     // con otro presupuesto ni se reparte entre programas automaticamente.
     if (item.retazoId) return;
+    // Una pieza en línea común va en su propio programa: se anida pegada, con
+    // el motor rectangular y la sangría como separación. Meterla en el grupo
+    // la anidaría con la separación normal y la línea común no existiría.
+    if (item.lineaComun === true && Math.round(nz(item.cantidad, 1)) > 1 && contornoRectangular(item.shape).apta) return;
     const material = findMaterial(ctx.materiales, item.materialId);
     if (!material) return;
     const t = nz(item.espesor, material.espesores?.[0] ?? 2);
@@ -354,16 +360,56 @@ export function cotizarItem(item, ctx, planItem = null) {
   // Cuando el ítem comparte chapa con otros, el anidado ya lo hizo
   // `planificarNesting` con todo el grupo junto: volver a anidarlo solo daría
   // un número distinto del que se va a cortar.
-  let nesting = null;
-  if (!compartido && cabe) {
-    nesting = nest(
-      [{ id: 'p', nombre: item.nombre || 'Pieza', w: bbox.w, h: bbox.h, cantidad, shape }],
-      chapa,
-      nestOpts
-    );
+  /* --- Línea común ------------------------------------------------------
+     Sólo si el ítem la PIDE (`lineaComun: true`). Anidar pegado es una
+     decisión de producción con contrapartidas —las piezas salen unidas y se
+     separan a mano— y cotizar el ahorro sin que el taller lo haga sería
+     cotizar de menos. Ver `linea-comun.js`.
+
+     La separación es la sangría y no cero: cada contorno se compensa media
+     sangría hacia afuera, así que dos piezas a una sangría de distancia tienen
+     su trayectoria en el mismo lugar. Si el CAM no aplica la línea común, el
+     DXF igual sale con las medidas correctas: sólo se pierde el ahorro. */
+  const pideLC = item.lineaComun === true;
+  const formaLC = pideLC ? contornoRectangular(shape) : null;
+  let motivoSinLC = null;
+  if (pideLC) {
+    if (compartido) motivoSinLC = 'el ítem comparte programa con otros';
+    else if (!cabe) motivoSinLC = 'la pieza no entra en la chapa';
+    else if (cantidad < 2) motivoSinLC = 'hace falta más de una pieza para compartir un borde';
+    else if (!formaLC.apta) motivoSinLC = `el contorno exterior no es un rectángulo de esquinas vivas (${formaLC.motivo})`;
   }
+  const sangriaLC = pideLC && !motivoSinLC ? sangriaMaquina(laser, t, gas) : null;
+  const sepLC = sangriaLC?.mm > 0 ? sangriaLC.mm : SANGRIA_RESPALDO;
+
+  let nesting = null;
+  let largoCompartido = 0;
+  const piezaNest = [{ id: 'p', nombre: item.nombre || 'Pieza', w: bbox.w, h: bbox.h, cantidad, shape }];
+  if (!compartido && cabe && sangriaLC) {
+    const pegado = nest(piezaNest, chapa, { margen: prod.margenChapa, formaReal: false, separacion: sepLC });
+    if (pegado?.cantidadChapas && !pegado.noEntran?.length) {
+      for (const c of pegado.chapas) largoCompartido += detectarLineasComunes(c, { separacion: sepLC }).largoCompartido;
+    }
+    // Pegadas pero sin ningún borde compartido serían piezas a 0,2 mm sin
+    // ganar nada: el calor de una pasa a la otra. Se vuelve al anidado normal.
+    if (largoCompartido > 0) nesting = pegado;
+    else motivoSinLC = 'el anidado no dejó bordes rectos compartidos';
+  }
+  if (!compartido && cabe && !nesting) {
+    nesting = nest(piezaNest, chapa, nestOpts);
+  }
+  const usaLC = largoCompartido > 0 && !!nesting;
   const chapas = compartido ? compartido.chapas : nesting ? nesting.cantidadChapas : Math.ceil(cantidad);
-  const aprovechamiento = compartido ? compartido.aprovechamiento : nesting ? nesting.aprovechamientoGlobal : 0;
+  /* El motor rectangular cuenta como usada la caja entera de cada pieza,
+     agujeros incluidos; el de forma real, el área neta. Para que pedir línea
+     común no mueva el material por un cambio de motor, en ese camino se mide
+     con el área neta, igual que el anidado normal. */
+  const areaNetaLC = usaLC ? areaNeta * cantidad : null;
+  const aprovechamiento = compartido
+    ? compartido.aprovechamiento
+    : usaLC
+      ? areaNetaLC / (nesting.cantidadChapas * chapa.w * chapa.h)
+      : nesting ? nesting.aprovechamientoGlobal : 0;
 
   /* --- Costo de material ----------------------------------------------- */
   const areaChapa = chapa.w * chapa.h;
@@ -375,7 +421,9 @@ export function cotizarItem(item, ctx, planItem = null) {
   // con nesting de forma real, dos piezas que encastran consumen menos.
   const areaConsumida = compartido
     ? compartido.areaConsumida
-    : nesting?.areaConsumidaTotal ?? areaBBox * cantidad;
+    : usaLC
+      ? areaNetaLC
+      : nesting?.areaConsumidaTotal ?? areaBBox * cantidad;
   const costoProrrateado =
     (areaConsumida / (areaChapa * Math.max(0.3, com.aprovechamientoObjetivo))) *
     costoChapa *
@@ -431,8 +479,43 @@ export function cotizarItem(item, ctx, planItem = null) {
   // El setup es UNO por programa. Si el ítem comparte chapa, le toca su parte
   // según el área que ocupa; si va solo, lo paga entero.
   const factorSetup = compartido ? compartido.fraccionSetup : item.incluirSetup !== false;
-  const corteBruto = tiempoCorteLote(shape, material, t, laser, cantidad, chapas, factorSetup, gas);
-  if (corteBruto.error) return { error: corteBruto.error, nombre: item.nombre };
+  const corteLote = tiempoCorteLote(shape, material, t, laser, cantidad, chapas, factorSetup, gas);
+  if (corteLote.error) return { error: corteLote.error, nombre: item.nombre };
+
+  /* El tramo compartido se corta una vez en vez de dos. Se descuenta ANTES
+     de calibrar, para que el factor del taller escale el tiempo que de
+     verdad se va a cortar. */
+  const ahorroLC = usaLC ? ahorroDeCorte(largoCompartido, corteLote, laser) : null;
+  const corteBruto = ahorroLC
+    ? {
+        ...corteLote,
+        tProduccion: corteLote.tProduccion - ahorroLC.segundos,
+        tTotal: corteLote.tTotal - ahorroLC.segundos,
+        gasM3Total: corteLote.gasM3Total - ahorroLC.gasM3,
+        longitudTotal: corteLote.longitudTotal - ahorroLC.largoMM,
+      }
+    : corteLote;
+  const lineaComun = pideLC
+    ? usaLC
+      ? {
+          aplicada: true,
+          largoCompartidoMM: ahorroLC.largoMM,
+          ahorroSegundos: ahorroLC.segundos,
+          ahorroGasM3: ahorroLC.gasM3,
+          separacionMM: sepLC,
+          origenSangria: sangriaLC?.mm > 0 ? sangriaLC.origen : 'respaldo',
+          avisos: [
+            'Las piezas salen unidas por el corte compartido y se separan a mano.',
+            'Va en su propio programa: no comparte chapa con otros ítems del presupuesto.',
+            sangriaLC?.origen === 'medida'
+              ? null
+              : sangriaLC?.mm > 0
+                ? `La separación usa una sangría ESTIMADA de ${sepLC} mm: medila en la máquina antes de cortar a medida justa.`
+                : `La máquina no tiene óptica cargada: se anidó con ${sepLC} mm de respaldo. Cargá la sangría medida antes de cortar.`,
+          ].filter(Boolean),
+        }
+      : { aplicada: false, motivo: motivoSinLC }
+    : null;
 
   /* Calibración contra lo que el taller tardó de verdad.
    *
@@ -689,6 +772,8 @@ export function cotizarItem(item, ctx, planItem = null) {
             metodo: nesting.metodo,
             chapa,
             layout: nesting.chapas,
+            // El DXF de máquina y la OT necesitan saber que va pegado
+            lineaComun: usaLC ? { separacion: sepLC } : null,
           }
         : { error: 'La pieza no entra en la chapa / área de trabajo', chapa },
     retazo: retazoElegido ? {
@@ -701,6 +786,7 @@ export function cotizarItem(item, ctx, planItem = null) {
     plegado,
     datosPliegue,
     microUniones,
+    lineaComun,
     alternativasGas,
     costos: {
       material: costoMaterial,

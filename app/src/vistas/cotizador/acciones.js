@@ -70,7 +70,7 @@ export function descargarDXFNesting(item, resuelto, r) {
   let n = 0;
   const shape = shapeProduccion(resuelto.shape, r);
   for (const chapa of r.nesting.layout) {
-    const dxf = generarDXFNesting(chapa, { p: shape });
+    const dxf = generarDXFNesting(chapa, { p: shape }, { lineaComun: r.nesting.lineaComun || null });
     const nombre = `nesting-${limpio(item.nombre)}-chapa${chapa.indice}.dxf`;
     descargar(nombre, dxf, 'application/dxf');
     api.guardarArchivo(nombre, dxf, 'dxf').catch(() => {});

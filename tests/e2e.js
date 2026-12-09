@@ -178,6 +178,20 @@ try {
     assert.ok(archivos.some((a) => a.nombre.startsWith('planos-clientes/') && a.nombre.endsWith('placa-cliente.dxf')));
   });
 
+  await test('cortar en línea común un lote rectangular lo descuenta y lo explica', async () => {
+    // La placa importada es un rectángulo con agujeros: los agujeros no la impiden
+    await campo('Cantidad').fill('20');
+    await pagina.waitForTimeout(800);
+    const antes = await subtotal();
+    await pagina.locator('[data-prueba="linea-comun"]').check();
+    await pagina.getByText(/una sola vez/).first().waitFor();
+    const despues = await subtotal();
+    assert.ok(despues <= antes, `con línea común el subtotal no puede subir: ${antes} → ${despues}`);
+    await pagina.locator('[data-prueba="linea-comun"]').uncheck();
+    await pagina.waitForTimeout(500);
+    assert.equal(await subtotal(), antes, 'apagarla vuelve exactamente al precio anterior');
+  });
+
   /* ================================================================== */
   grupo('Presupuesto → orden de trabajo');
 

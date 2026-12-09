@@ -342,26 +342,41 @@ anidar con más multi-arranques, criterios de compactación y giro fino de 7,5°
 La variante conservadora siempre compite: máxima no puede usar más chapas ni
 dejar peor última chapa que equilibrada. El plan ganador se congela con la OT.
 
-Siguiente salto medible: línea común segura, estabilidad térmica y recorrido NC.
+Siguiente salto medible: estabilidad térmica y recorrido NC (la línea común ya está, ver 1.2).
 No se mezclan con el encastre porque ahorrar milímetros de corte puede empeorar
 la descarga o levantar una pieza; se implementarán como capa validada aparte.
 
-### 🟡 1.2 Corte en línea común
+### ✅ 1.2 Corte en línea común
 
-**Estado:** `src/core/linea-comun.js` detecta los bordes colineales del layout
-y el visor de nesting informa el ahorro. Falta lo que lo vuelve plata:
-descontarlo del precio y exportarlo en el DXF de máquina. Hasta entonces el
-presupuesto cobra el corte completo, que es el lado seguro.
+**Hecho el 2026-12-09.** El ítem tiene la opción *Cortar en línea común*,
+apagada por defecto. Cuando se pide y la pieza la admite:
 
-Dos piezas rectangulares pegadas comparten el corte del medio: se corta una vez
-en vez de dos. En un nesting de piezas rectangulares ahorra entre 15 % y 30 %
-de longitud de corte, y con eso tiempo, gas y consumibles.
+- Se anida **pegada**, con el motor rectangular y la **sangría** como
+  separación (la medida de la óptica; si no hay, 0,3 mm de respaldo y avisa).
+  Cada contorno se compensa media sangría hacia afuera, así que las dos
+  trayectorias caen en el mismo lugar.
+- El tramo compartido se descuenta **una vez** del recorrido, del tiempo y del
+  gas, a la **velocidad de tabla** y no a la media: un borde recto se corta
+  cerca de la nominal, y descontarlo a la media (que incluye esquinas y
+  agujeros) daría un ahorro mayor que el real. Así el descuento es un piso.
+  Las perforaciones **no** se descuentan: depende de cómo programe el CAM.
+- El DXF de nesting deja los contornos **cerrados y completos** y marca los
+  tramos compartidos en la capa `LINEA_COMUN`. Un CAM que no la use corta dos
+  veces el mismo lugar y las medidas salen igual de bien; nunca recibe un
+  contorno abierto.
+- Va en su propio programa (no comparte chapa con otros ítems) y la OT congela
+  la separación con el plan vendido.
 
-Requiere detectar bordes rectos colineales y adyacentes en el layout, y
-descontar esa longitud del cálculo. Va después de 1.1 porque necesita el
-nesting conjunto para tener sentido.
+Sólo piezas cuyo **contorno exterior** es un rectángulo de esquinas vivas, de
+una parte y con más de una unidad. Los agujeros no molestan. Si no se puede
+aplicar, el ítem dice por qué y el precio no se mueve.
 
-**Esfuerzo:** medio-alto.
+Medido en el banco (placa de anclaje 200×200, 60 u. en acero 3 mm): recorrido
+59,8 → 39,2 m (−34 %), corte 23m 46s → 18m 26s, precio −1,2 % porque el
+material es el grueso del costo.
+
+**Pendiente:** estabilidad térmica y orden de corte del programa pegado,
+que hoy resuelve el CAM.
 
 ### ✅ 1.3 Micro-uniones y puentes
 

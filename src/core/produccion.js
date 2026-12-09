@@ -34,6 +34,9 @@ export function crearPlanProduccion(cotizacion, itemsOriginales = []) {
       espesor: r.espesor, gas: r.corte?.gasTipo || r.gas || null, chapa: copiar(n.chapa),
       metodo: n.metodo || '', aprovechamiento: n.aprovechamiento || 0, layout: copiar(n.layout), items: [],
       retazoId: r.retazo?.id || null,
+      // Se congela con la OT: el programa vendido va pegado a esta separación
+      // y el DXF del taller tiene que marcar los mismos tramos compartidos.
+      lineaComun: n.lineaComun ? copiar(n.lineaComun) : null,
     });
     programas.get(clave).items.push({
       itemIndice: indice, idEnLayout: n.idEnLayout || 'p',

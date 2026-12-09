@@ -29,6 +29,9 @@
  * ahorro que no existe.
  */
 
+import { partesDe } from './geometry.js';
+import { esRectangularPelada } from './guillotina.js';
+
 /** Dos bordes se consideran el mismo si están más cerca que esto, en mm. */
 export const TOLERANCIA_COLINEAL = 0.6;
 
@@ -100,14 +103,26 @@ export function detectarLineasComunes(chapa, opts = {}) {
       for (const [ax, bx] of [[a.x2, b.x1], [b.x2, a.x1]]) {
         if (Math.abs(ax - bx) > luz + tol) continue;
         const largo = solape(a.y1, a.y2, b.y1, b.y2);
-        if (largo >= minLargo) compartidos.push({ tipo: 'vertical', largo, a: a.id, b: b.id });
+        if (largo >= minLargo) {
+          // La geometría del tramo viaja con el dato: el DXF de máquina la
+          // marca en su capa, y sin ella habría que volver a detectarlo.
+          compartidos.push({
+            tipo: 'vertical', largo, a: a.id, b: b.id,
+            x1: (ax + bx) / 2, y1: Math.max(a.y1, b.y1), x2: (ax + bx) / 2, y2: Math.min(a.y2, b.y2),
+          });
+        }
       }
 
       // Horizontal: el borde superior de una contra el inferior de la otra
       for (const [ay, by] of [[a.y2, b.y1], [b.y2, a.y1]]) {
         if (Math.abs(ay - by) > luz + tol) continue;
         const largo = solape(a.x1, a.x2, b.x1, b.x2);
-        if (largo >= minLargo) compartidos.push({ tipo: 'horizontal', largo, a: a.id, b: b.id });
+        if (largo >= minLargo) {
+          compartidos.push({
+            tipo: 'horizontal', largo, a: a.id, b: b.id,
+            x1: Math.max(a.x1, b.x1), y1: (ay + by) / 2, x2: Math.min(a.x2, b.x2), y2: (ay + by) / 2,
+          });
+        }
       }
     }
   }
@@ -246,5 +261,65 @@ export function evaluarLineaComun(nest, items, chapa, opts = {}) {
     chapasPegado: pegado.cantidadChapas,
     chapasAhorradas: normal.cantidadChapas - pegado.cantidadChapas,
     sangria,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Aplicarla al precio: decisión explícita del ítem                    */
+/* ------------------------------------------------------------------ */
+
+/** Sangría de respaldo si la máquina no tiene óptica cargada, en mm. */
+export const SANGRIA_RESPALDO = 0.3;
+
+/**
+ * ¿El contorno EXTERIOR de la pieza es un rectángulo de esquinas vivas?
+ *
+ * Los agujeros no molestan: la línea común se juega en el borde de afuera.
+ * Lo que sí la impide es un radio de esquina, una escotadura o varias partes,
+ * porque el motor rectangular coloca la pieza por su caja y en esos casos la
+ * caja no es el borde: se contaría como compartido un tramo que no existe.
+ */
+export function contornoRectangular(shape) {
+  const partes = partesDe(shape);
+  if (partes.length !== 1) {
+    return { apta: false, motivo: partes.length ? 'son varias partes' : 'la pieza no tiene geometría' };
+  }
+  const r = esRectangularPelada({ outer: partes[0].outer, holes: [] });
+  return r.apta ? { apta: true, motivo: null } : { apta: false, motivo: r.motivo.charAt(0).toLowerCase() + r.motivo.slice(1) };
+}
+
+/**
+ * Lo que se ahorra cortando `largoCompartidoMM` una sola vez.
+ *
+ * ⚠️ El tramo compartido se descuenta a la VELOCIDAD NOMINAL, no a la media
+ * de la pieza. La media incluye esquinas, agujeros y arcos donde el cabezal
+ * frena; un borde recto largo se corta mucho más cerca de la nominal. Usar la
+ * media descontaría más tiempo del que de verdad se ahorra y el precio
+ * quedaría corto. A la nominal el descuento es un piso: el ahorro real es
+ * igual o mayor, nunca menor.
+ *
+ * Las perforaciones NO se descuentan. En el CAM una línea común a veces
+ * encadena dos contornos y ahorra una perforación, y a veces no: depende de
+ * cómo programe el operario. Lo que no está asegurado no se descuenta.
+ *
+ * @param {Object} corte    lo que devuelve `tiempoCorteLote()`
+ * @param {Object} maquina  el láser: su `eficiencia` divide el tiempo igual
+ *                          que en `tiempoCortePieza()`
+ */
+export function ahorroDeCorte(largoCompartidoMM, corte, maquina = {}) {
+  const largo = nz(largoCompartidoMM, 0);
+  const vMax = nz(corte?.vNominal, 0) / 60; // mm/s
+  if (!(largo > 0) || !(vMax > 0)) return { largoMM: 0, segundos: 0, gasM3: 0 };
+
+  /* El tramo compartido nunca puede ser más de la mitad de lo que se corta:
+     cada borde compartido es de dos piezas. Es un tope de cordura contra un
+     layout con piezas superpuestas, que no debería existir. */
+  const largoUtil = Math.min(largo, Math.max(0, nz(corte.longitudTotal, 0)) * 0.5);
+
+  const tHaz = largoUtil / vMax;
+  return {
+    largoMM: largoUtil,
+    segundos: tHaz / (nz(maquina.eficiencia, 1) || 1),
+    gasM3: (nz(corte.gasCaudal, 0) * tHaz) / 3600,
   };
 }
