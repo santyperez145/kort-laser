@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { makeShape, rect } from '../src/core/geometry.js';
 import { DEFAULT_MATERIALS } from '../src/core/materials.js';
@@ -446,6 +447,21 @@ try {
     for (const ruta of ['/bitacora?limite=abc', '/precios?limite=-5', '/precios/variacion?dias=1e9', '/buscar?q=placa&limite=0']) {
       assert.equal((await pedir('GET', ruta)).status, 200, ruta);
     }
+  });
+
+  await test('la página no tiene eval; sólo el trabajador de STEP lo tiene, y sin salir de esta máquina', async () => {
+    const RAIZ_WEB = BASE.replace(/\/api$/, '');
+    const pagina = await fetch(RAIZ_WEB + '/');
+    const cspPagina = pagina.headers.get('content-security-policy') || '';
+    assert.doesNotMatch(cspPagina, /unsafe-eval/, 'la página no puede evaluar código');
+    const dirAssets = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web-dist', 'assets');
+    const trabajador = fs.existsSync(dirAssets) && fs.readdirSync(dirAssets).find((f) => /^step-trabajador-.+\.js$/.test(f));
+    if (!trabajador) return; // sin build no hay qué servir; el e2e lo prueba compilado
+    const r = await fetch(RAIZ_WEB + '/assets/' + trabajador);
+    assert.equal(r.status, 200);
+    const csp = r.headers.get('content-security-policy') || '';
+    assert.match(csp, /script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'/);
+    assert.match(csp, /connect-src 'self'/);
   });
 
   await test('estadísticas, estructura y agenda responden', async () => {

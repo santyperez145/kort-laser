@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
-import { Plus, Upload, Copy, X, Package, Image } from 'lucide-react';
+import { Plus, Upload, Copy, X, Package, Image, Box } from 'lucide-react';
 import { usarCotizador } from './contexto';
 import { Biblioteca, ImportarDXF } from './Modales';
 import { ImportarPlano } from './ImportarPlano';
 import { DisenadorProducto, IconoProducto } from './DisenadorProducto';
+import { ImportarSTEP } from './ImportarSTEP';
 import { Panel, PanelCab, PanelTitulo, PanelCuerpo } from '@/componentes/ui/panel';
 import { Boton } from '@/componentes/ui/boton';
 import { miniatura } from '@/lib/miniatura';
@@ -37,6 +38,7 @@ export function ListaItems() {
   const [abrirDXF, setAbrirDXF] = useState(false);
   const [abrirPlano, setAbrirPlano] = useState(false);
   const [abrirProducto, setAbrirProducto] = useState(false);
+  const [abrirSTEP, setAbrirSTEP] = useState(false);
 
   return (
     <>
@@ -105,6 +107,10 @@ export function ListaItems() {
             <Image />
             Importar plano (imagen o PDF)
           </Boton>
+          <Boton ancho="completo" onClick={() => setAbrirSTEP(true)}>
+            <Box />
+            Importar modelo 3D (STEP)
+          </Boton>
           {/* Un producto entero (gabinete) en varias piezas de la biblioteca. */}
           <Boton ancho="completo" onClick={() => setAbrirProducto(true)}>
             <IconoProducto />
@@ -121,6 +127,7 @@ export function ListaItems() {
       <ImportarDXF abierto={abrirDXF} alCerrar={() => setAbrirDXF(false)} />
       <ImportarPlano abierto={abrirPlano} alCerrar={() => setAbrirPlano(false)} />
       <DisenadorProducto abierto={abrirProducto} alCerrar={() => setAbrirProducto(false)} />
+      <ImportarSTEP abierto={abrirSTEP} alCerrar={() => setAbrirSTEP(false)} />
     </>
   );
 }

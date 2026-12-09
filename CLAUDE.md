@@ -109,6 +109,14 @@ Y cuatro que generan o traen geometría:
 - `vectorizar.js` — de una FOTO o escaneo de un plano saca el contorno y sus
   agujeros. **No adivina la escala**: la pone una persona diciendo cuánto mide
   algo del dibujo. Inventarla sería cotizar una pieza que no es la pedida.
+- `step-plano.js` — de un STEP saca la pieza de corte. La lectura la hace
+  Open CASCADE en wasm (`occt-import-js`, LGPL-2.1, sin modificar) en un
+  trabajador de la interfaz; el núcleo recibe la malla por caras y decide si
+  es chapa plana (dos tapas paralelas + cantos perpendiculares; el espesor
+  sale exacto), lleva el borde a 2D alineado con su lado más largo y
+  **reconstruye arcos y círculos** para que área y corte salgan exactos. Una
+  pieza plegada se informa con su espesor y **no se despliega a ojo**: eso
+  depende del radio y del K del taller.
 - `pdf-plano.js` — de un PDF exportado del CAD lee la geometría vectorial en
   unidades reales. Ahí la medida sale EXACTA y no hay nada que calibrar. Si el
   PDF es un escaneo, la interfaz lo rasteriza localmente con PDF.js y lo manda
@@ -651,6 +659,19 @@ por ocupar la máquina, y el aviso es de error.
   pero la etiqueta decía "Largo interior": quien cargaba la medida de adentro
   recibía una caja 2 × espesor más chica. Se corrigió la etiqueta, no la
   cuenta, y el visor 3D recibe la medida interior como la tapa con pestañas.
+
+- **El lector de STEP necesita `eval` y la página no lo tiene.** Embind
+  (occt-import-js) arma funciones con `new Function`. En vez de aflojar la
+  CSP de la página, el lector corre en `step-trabajador-*.js` y el servidor le
+  da `'unsafe-eval'` SÓLO a ese archivo: un trabajador toma la CSP de su
+  propia respuesta. Hay un test de API que fija las dos cosas. Si se renombra
+  el trabajador, hay que tocar `ES_TRABAJADOR_STEP` en `server.js`.
+
+- **Reconstruir arcos de una malla: las cuerdas tienen que ser parejas.** Un
+  lado recto tangente a un radio entra sin quiebre, y por tres puntos siempre
+  pasa un círculo: sin exigir cuerdas de largo parecido, una placa con
+  esquinas R10 salía con los lados tragados en arcos gigantes y 3 % más de
+  área. Y el lazo se arranca donde termina un arco, no en medio de uno.
 
 - **Un DXF sucio cotiza mal en silencio.** Un rectángulo dibujado dos veces
   se leía como dos partes encimadas y cobraba el corte al doble; UNA línea
