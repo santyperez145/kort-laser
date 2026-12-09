@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ClipboardCheck, Factory, PlayCircle, Layers3, Plus, TriangleAlert, Wrench, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import { usarEstado } from '@/lib/estado';
+import { usarEstado, usarPuede } from '@/lib/estado';
 import { ESTADOS_OT, fecha, money, pct } from '@/lib/formato';
 import { Panel, PanelCab, PanelCuerpo, PanelTitulo, Vacio } from '@/componentes/ui/panel';
 import { Boton } from '@/componentes/ui/boton';
@@ -330,6 +330,7 @@ function CostoReal({ orden, guardar }) {
 export function VistaProduccion() {
   const qc = useQueryClient();
   const recargarCalibracion = usarEstado((s) => s.recargarCalibracion);
+  const puedeCotizar = usarPuede('cotizar');
   const { data: ordenes = [], isLoading } = useQuery({ queryKey:['ordenes'], queryFn:() => api.get('ordenes'), refetchInterval:15000 });
   const [seleccion, setSeleccion] = useState(null);
   const { data: tandas = [] } = usarTandas();
@@ -351,7 +352,9 @@ export function VistaProduccion() {
       cuerpo.real = { segundos: Math.round(minutos * 60), fecha: new Date().toISOString(), nota: '' };
     }
     mut.mutate({ ruta:`ordenes/${orden.id}`, cuerpo });
-    if (estado === 'entregado' && orden.presupuestoId) {
+    // Facturar es de la oficina: desde la tablet del taller se entrega la OT
+    // y el presupuesto queda para que lo marque quien factura.
+    if (estado === 'entregado' && orden.presupuestoId && puedeCotizar) {
       api.put(`presupuestos/${orden.presupuestoId}`, { estado:'facturado' }).catch((e)=>toast.error('La OT se entregó, pero no se pudo facturar el presupuesto: '+e.message));
     }
   };

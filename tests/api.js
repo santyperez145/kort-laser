@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import http from 'node:http';
 
 import { makeShape, rect } from '../src/core/geometry.js';
 import { DEFAULT_MATERIALS } from '../src/core/materials.js';
@@ -580,6 +581,170 @@ try {
   await test('con chapa confirmada la tanda ya no se deshace', async () => {
     const r = await pedir('DELETE', `/tandas/${tandaId}`);
     assert.equal(r.status, 409);
+  });
+
+  /* ================================================================== */
+  grupo('Usuarios, roles y la clave del taller');
+
+  /* `http` y no `fetch`: fetch no deja elegir el Host, y "esta PC" se decide
+     por IP + Host. Con Host de la LAN el pedido es de una tablet. */
+  const LAN = 'kort.local:4321';
+  function pedirLan(metodo, ruta, { cuerpo, cookie, host = LAN } = {}) {
+    return new Promise((resolve, reject) => {
+      const datos = cuerpo === undefined ? null : JSON.stringify(cuerpo);
+      const req = http.request({
+        host: '127.0.0.1', port: servidor.address().port, path: '/api' + ruta, method: metodo,
+        headers: {
+          Host: host,
+          ...(datos ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(datos) } : {}),
+          ...(cookie ? { Cookie: cookie } : {}),
+        },
+      }, (res) => {
+        let texto = '';
+        res.on('data', (c) => { texto += c; });
+        res.on('end', () => {
+          let body = null;
+          try { body = JSON.parse(texto); } catch { body = texto; }
+          resolve({ status: res.statusCode, body, cookie: res.headers['set-cookie']?.[0]?.split(';')[0] || null, setCookie: res.headers['set-cookie']?.[0] || '' });
+        });
+      });
+      req.on('error', reject);
+      if (datos) req.write(datos);
+      req.end();
+    });
+  }
+  const claveTaller = fs.readFileSync(path.join(process.env.KORT_DATA_DIR, 'clave-taller.txt'), 'utf8').trim();
+  const tablet = (await pedirLan('POST', '/acceso', { cuerpo: { clave: claveTaller } })).cookie;
+
+  await test('sin usuarios todo sigue como antes: la clave del taller da acceso completo', async () => {
+    const a = (await pedirLan('GET', '/acceso', { cookie: tablet })).body;
+    assert.equal(a.hayUsuarios, false);
+    assert.equal(a.rol, 'dueno');
+    assert.equal((await pedirLan('PUT', '/config', { cuerpo: { comercial: {} }, cookie: tablet })).status, 200);
+  });
+
+  await test('el primer usuario tiene que ser dueño y la contraseña corta se rechaza', async () => {
+    assert.equal((await pedir('POST', '/usuarios', { usuario: 'pepe', nombre: 'Pepe', rol: 'operario', clave: 'secreta1' })).status, 400);
+    assert.equal((await pedir('POST', '/usuarios', { usuario: 'santi', nombre: 'Santiago', rol: 'dueno', clave: '123' })).status, 400);
+    assert.equal((await pedir('POST', '/usuarios', { usuario: 'con espacio', nombre: 'X', rol: 'dueno', clave: 'secreta1' })).status, 400);
+    const r = await pedir('POST', '/usuarios', { usuario: 'Santi', nombre: 'Santiago', rol: 'dueno', clave: 'secreta1' });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.usuario, 'santi', 'el usuario se guarda en minúsculas');
+    assert.equal(r.body.hash, undefined, 'el hash nunca sale de la base');
+    assert.equal((await pedir('POST', '/usuarios', { usuario: 'santi', nombre: 'Otro', rol: 'dueno', clave: 'secreta1' })).status, 409);
+    for (const [usuario, rol] of [['marta', 'oficina'], ['pepe', 'operario']]) {
+      assert.equal((await pedir('POST', '/usuarios', { usuario, nombre: usuario, rol, clave: 'secreta1' })).status, 201);
+    }
+  });
+
+  await test('con usuarios, esta PC sigue entrando como dueño y la clave del taller baja a operario', async () => {
+    const local = (await pedir('GET', '/acceso')).body;
+    assert.equal(local.rol, 'dueno');
+    assert.equal(local.origen, 'local');
+    const a = (await pedirLan('GET', '/acceso', { cookie: tablet })).body;
+    assert.equal(a.rol, 'operario');
+    assert.equal(a.origen, 'clave');
+    assert.equal((await pedirLan('GET', '/presupuestos', { cookie: tablet })).status, 200, 'el operario lee');
+    const r = await pedirLan('PUT', '/config', { cuerpo: { comercial: { margen: 1 } }, cookie: tablet });
+    assert.equal(r.status, 403);
+    assert.equal(r.body.codigo, 'sin-permiso');
+  });
+
+  await test('contraseña mala no entra y no dice si el usuario existe', async () => {
+    const malaClave = await pedirLan('POST', '/sesion', { cuerpo: { usuario: 'santi', clave: 'nope-nope' } });
+    const noExiste = await pedirLan('POST', '/sesion', { cuerpo: { usuario: 'nadie', clave: 'nope-nope' } });
+    assert.equal(malaClave.status, 401);
+    assert.equal(noExiste.status, 401);
+    assert.equal(malaClave.body.error, noExiste.body.error);
+  });
+
+  const entrar = async (usuario) => {
+    const r = await pedirLan('POST', '/sesion', { cuerpo: { usuario, clave: 'secreta1' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.match(r.setCookie, /HttpOnly/);
+    assert.match(r.setCookie, /SameSite=Strict/);
+    return r.cookie;
+  };
+  const duenio = await entrar('SANTI');
+  const oficina = await entrar('marta');
+  const operario = await entrar('pepe');
+
+  await test('cada rol puede lo suyo: oficina cotiza, operario sólo el taller, dueño todo', async () => {
+    const acceso = (await pedirLan('GET', '/acceso', { cookie: oficina })).body;
+    assert.equal(acceso.usuario.nombre, 'marta');
+    assert.equal(acceso.capacidades.usuarios, false);
+    assert.equal(acceso.capacidades.cotizar, true);
+    assert.equal((await pedirLan('PUT', '/config', { cuerpo: { comercial: {} }, cookie: oficina })).status, 200);
+    assert.equal((await pedirLan('POST', '/clientes', { cuerpo: { nombre: 'Cliente de oficina' }, cookie: oficina })).status, 201);
+    for (const [m, r, c] of [['GET', '/usuarios'], ['GET', '/respaldo'], ['POST', '/respaldo', {}], ['POST', '/restaurar', { tabla: 'config' }], ['PUT', '/maquinas', []]]) {
+      assert.equal((await pedirLan(m, r, { cuerpo: c, cookie: oficina })).status, 403, `oficina ${m} ${r}`);
+    }
+    assert.equal((await pedirLan('POST', '/clientes', { cuerpo: { nombre: 'X' }, cookie: operario })).status, 403);
+    assert.equal((await pedirLan('DELETE', '/presupuestos/x', { cookie: operario })).status, 403);
+    assert.equal((await pedirLan('GET', '/usuarios', { cookie: duenio })).status, 200);
+  });
+
+  await test('el operario mueve la OT de etapa pero no reescribe ítems ni la cancela', async () => {
+    const p = (await pedir('POST', '/presupuestos', presupuestoDePrueba())).body;
+    const ot = (await pedir('POST', '/ordenes/aprobar', { presupuestoId: p.id })).body.orden;
+    assert.equal((await pedirLan('PUT', `/ordenes/${ot.id}`, { cuerpo: { items: [] }, cookie: operario })).status, 403);
+    assert.equal((await pedirLan('PUT', `/ordenes/${ot.id}`, { cuerpo: { estado: 'cancelado' }, cookie: operario })).status, 403);
+    const r = await pedirLan('PUT', `/ordenes/${ot.id}`, { cuerpo: { estado: 'corte' }, cookie: operario });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    // La bitácora firma con el usuario de verdad, aunque el navegador diga otro nombre.
+    const b = (await pedir('GET', '/bitacora')).body;
+    const fila = b.find((x) => x.entidad === 'ordenes' && x.entidad_id === ot.id && x.operario === 'pepe');
+    assert.ok(fila, 'firma pepe');
+    assert.ok(fila.usuario_id, 'con usuario_id');
+  });
+
+  await test('no se puede quedar sin dueño activo', async () => {
+    const lista = (await pedir('GET', '/usuarios')).body;
+    const santi = lista.find((u) => u.usuario === 'santi');
+    assert.equal((await pedir('PUT', `/usuarios/${santi.id}`, { rol: 'oficina' })).status, 409);
+    assert.equal((await pedir('PUT', `/usuarios/${santi.id}`, { activo: false })).status, 409);
+  });
+
+  await test('desactivar a un usuario o cambiarle la contraseña corta su sesión', async () => {
+    const lista = (await pedir('GET', '/usuarios')).body;
+    const pepe = lista.find((u) => u.usuario === 'pepe');
+    assert.ok(pepe.sesiones >= 1);
+    assert.equal((await pedir('PUT', `/usuarios/${pepe.id}`, { activo: false })).status, 200);
+    assert.equal((await pedirLan('GET', '/presupuestos', { cookie: operario })).status, 401);
+    assert.equal((await pedirLan('POST', '/sesion', { cuerpo: { usuario: 'pepe', clave: 'secreta1' } })).status, 401);
+    const marta = lista.find((u) => u.usuario === 'marta');
+    assert.equal((await pedir('PUT', `/usuarios/${marta.id}`, { clave: 'nueva-clave' })).status, 200);
+    assert.equal((await pedirLan('GET', '/presupuestos', { cookie: oficina })).status, 401);
+  });
+
+  await test('cada uno cambia su contraseña sabiendo la actual, sin cerrar su propia sesión', async () => {
+    assert.equal((await pedirLan('PUT', '/sesion/clave', { cuerpo: { actual: 'mal', nueva: 'otra-clave' }, cookie: duenio })).status, 401);
+    assert.equal((await pedirLan('PUT', '/sesion/clave', { cuerpo: { actual: 'secreta1', nueva: 'otra-clave' }, cookie: duenio })).status, 200);
+    assert.equal((await pedirLan('GET', '/usuarios', { cookie: duenio })).status, 200);
+  });
+
+  await test('pedir usuario en esta PC exige estar adentro como dueño, y después se cumple', async () => {
+    assert.equal((await pedir('PUT', '/seguridad', { loginEnEstaPC: true })).status, 409, 'sin sesión, esta PC se dejaría afuera');
+    const local = 'localhost';
+    assert.equal((await pedirLan('PUT', '/seguridad', { cuerpo: { loginEnEstaPC: true }, cookie: duenio, host: local })).status, 200);
+    const sinSesion = await pedirLan('GET', '/presupuestos', { host: local });
+    assert.equal(sinSesion.status, 401);
+    assert.equal((await pedirLan('GET', '/presupuestos', { host: local, cookie: duenio })).status, 200);
+    assert.equal((await pedirLan('PUT', '/seguridad', { cuerpo: { loginEnEstaPC: false }, cookie: duenio, host: local })).status, 200);
+    assert.equal((await pedir('GET', '/presupuestos')).status, 200);
+  });
+
+  await test('salir cierra la sesión en el servidor, no sólo la cookie', async () => {
+    assert.equal((await pedirLan('DELETE', '/sesion', { cookie: duenio })).status, 200);
+    assert.equal((await pedirLan('GET', '/usuarios', { cookie: duenio })).status, 401);
+  });
+
+  await test('el respaldo no lleva usuarios ni sesiones, y restaurarlo no los borra', async () => {
+    const r = (await pedir('GET', '/respaldo')).body;
+    assert.equal(r.usuarios, undefined);
+    assert.equal(JSON.stringify(r).includes('scrypt$'), false);
+    assert.equal((await pedir('POST', '/respaldo', r)).status, 200);
+    assert.ok((await pedir('GET', '/usuarios')).body.length >= 3);
   });
 
 } finally {

@@ -103,6 +103,7 @@ import { construirMesh } from '../src/core/mesh3d.js';
 import { PDF, anchoTexto } from '../src/core/pdf.js';
 import { generarPresupuestoPDF, generarEtiquetasPiezasPDF } from '../src/core/quote-pdf.js';
 import { aplicarPreciosProveedor, importarPreciosProveedor, numeroProveedor } from '../src/core/importar-precios.js';
+import { capacidades, hashClave, hashToken, motivoDenegado, verificarClave } from '../src/server/usuarios.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -6415,6 +6416,40 @@ test('en Vercel no se guarda nada y nadie entra sin clave', () => {
   assert.equal(v.lanConCookie.status, 200, 'leer con clave sí');
   assert.equal(v.escrituraConCookie.status, 503);
   assert.equal(v.escrituraConCookie.codigo, 'almacenamiento-efimero');
+});
+
+test('usuarios: la contraseña se guarda con sal y se verifica en tiempo constante', () => {
+  const a = hashClave('secreta1');
+  const b = hashClave('secreta1');
+  assert.notEqual(a, b, 'dos hashes de la misma clave difieren por la sal');
+  assert.ok(verificarClave('secreta1', a));
+  assert.ok(!verificarClave('secreta2', a));
+  assert.ok(!verificarClave('secreta1', 'basura'));
+  assert.ok(!verificarClave('secreta1', null));
+  assert.equal(hashToken('x').length, 64);
+});
+
+test('permisos: el dueño todo, la oficina sin administración, el operario sólo el taller', () => {
+  const puede = (rol, m, r) => motivoDenegado(rol, m, r) === null;
+  for (const [m, r] of [['GET', '/usuarios'], ['POST', '/respaldo'], ['POST', '/restaurar'], ['PUT', '/maquinas'], ['PUT', '/seguridad']]) {
+    assert.ok(puede('dueno', m, r), `dueño ${m} ${r}`);
+    assert.ok(!puede('oficina', m, r), `oficina ${m} ${r}`);
+    assert.ok(!puede('operario', m, r), `operario ${m} ${r}`);
+  }
+  assert.ok(!puede('oficina', 'GET', '/respaldo'), 'el respaldo es la base entera, costos incluidos');
+  assert.ok(!puede('oficina', 'PUT', '/usuarios/abc'));
+  for (const [m, r] of [['POST', '/presupuestos'], ['PUT', '/config'], ['PUT', '/materiales'], ['DELETE', '/clientes/1']]) {
+    assert.ok(puede('oficina', m, r), `oficina ${m} ${r}`);
+    assert.ok(!puede('operario', m, r), `operario ${m} ${r}`);
+  }
+  for (const [m, r] of [['PUT', '/ordenes/a1/taller'], ['PUT', '/ordenes/a1/calidad'], ['PUT', '/ordenes/a1'], ['PUT', '/tandas/t1/chapa'], ['POST', '/archivos'], ['GET', '/presupuestos']]) {
+    assert.ok(puede('operario', m, r), `operario ${m} ${r}`);
+  }
+  // Una ruta que nadie previó queda cerrada para el operario, no abierta.
+  assert.ok(!puede('operario', 'POST', '/algo-nuevo'));
+  assert.ok(!puede('operario', 'DELETE', '/ordenes/a1'));
+  assert.ok(!puede('visitante', 'GET', '/config'), 'rol desconocido no entra');
+  assert.deepEqual(capacidades('operario'), { usuarios: false, respaldo: false, maquinas: false, config: false, materiales: false, cotizar: false, taller: true });
 });
 
 grupo('Producción y clasificación de taller');

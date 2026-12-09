@@ -15,7 +15,8 @@
     "test:e2e": "node tests/e2e.js",
     "test:banco": "node tests/banco.js",
     "simular-maquina": "node scripts/simular-maquina.js",
-    "puente-maquina": "node scripts/puente-maquina.js"
+    "puente-maquina": "node scripts/puente-maquina.js",
+    "usuarios": "node scripts/usuarios.js"
   },
   "engines": {
     "node": ">=22.12 <25"

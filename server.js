@@ -21,6 +21,7 @@ import compression from 'compression';
 import { z } from 'zod';
 import fs from 'node:fs';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
 import { DB, fusionarProfundo, nuevoId } from './src/server/db.js';
 import {
@@ -40,6 +41,10 @@ import {
   COOKIE_ACCESO, cargarClave, crearFreno, esPedidoLocal, igualesSeguro, leerCookie,
   normalizarClave, tokenDeAcceso,
 } from './src/server/acceso.js';
+import {
+  COOKIE_SESION, DURACION_SESION_MS, HASH_SEÑUELO, ROLES, USUARIO_VALIDO, capacidades, hashClave, hashToken,
+  motivoDenegado, normalizarUsuario, nuevoToken, problemaDeClave, usuarioPublico, verificarClave,
+} from './src/server/usuarios.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,6 +63,10 @@ const ESCRITURA_EFIMERA_PERMITIDA = EN_VERCEL && process.env.KORT_PERMITIR_EFIME
 const db = new DB(DIR_DATOS);
 const ACCESO = cargarClave(DIR_DATOS);
 const TOKEN_ACCESO = tokenDeAcceso(ACCESO.clave);
+/* Quién hace el pedido en curso, para que la bitácora guarde el usuario_id
+   sin tener que pasarlo por cada una de las cien llamadas a la base. */
+const contextoPedido = new AsyncLocalStorage();
+db.usuarioActual = () => contextoPedido.getStore()?.usuarioId || null;
 const frenoClave = crearFreno();
 db.limpiarTelemetria(new Date(Date.now() - 180 * 86400000).toISOString());
 fs.mkdirSync(DIR_SALIDAS, { recursive: true });
@@ -247,22 +256,58 @@ app.use(
 app.use(compression());
 app.use(express.json({ limit: '60mb' }));
 app.use((req, _res, siguiente) => {
-  // Etiqueta declarada por el navegador, NO identidad: ver src/server/acceso.js.
-  req.operario = operarioSeguro(req.get('x-kort-operario'));
   req.esLocal = esPedidoLocal({ ip: req.socket.remoteAddress, host: req.get('host'), enVercel: EN_VERCEL });
-  siguiente();
+  // Con una sesión de usuario, firma el usuario y el encabezado se ignora.
+  const token = leerCookie(req.get('cookie'), COOKIE_SESION);
+  req.tokenHash = token ? hashToken(token) : null;
+  req.usuario = req.tokenHash ? db.sesion(req.tokenHash) : null;
+  // Sin sesión: etiqueta declarada por el navegador, NO identidad (ver src/server/acceso.js).
+  req.operario = req.usuario ? req.usuario.nombre : operarioSeguro(req.get('x-kort-operario'));
+  contextoPedido.run({ usuarioId: req.usuario?.id || null }, siguiente);
 });
 
-function tieneAcceso(req) {
-  if (req.esLocal) return true;
-  const cookie = leerCookie(req.get('cookie'), COOKIE_ACCESO);
-  return Boolean(cookie) && igualesSeguro(cookie, TOKEN_ACCESO);
+function seguridad() {
+  return { loginEnEstaPC: false, ...(db.leerCrudo('seguridad') || {}) };
 }
 
-/** Corta todo lo que no sea esta PC o un equipo con la clave del taller. */
+/**
+ * Quién es y con qué rol, o null si no entra. Las reglas, en orden:
+ *
+ *   1. Una sesión de usuario manda siempre, también en esta PC: así el dueño
+ *      puede probar cómo ve la pantalla un operario.
+ *   2. Esta PC sin sesión entra como dueño, como hasta ahora — salvo que el
+ *      dueño haya pedido usuario también acá. Ese pedido se ignora si no queda
+ *      ningún dueño activo: sería dejar el taller sin nadie que administre.
+ *   3. La clave del taller: mientras no hay usuarios, da acceso completo
+ *      (exactamente lo de antes). Desde que hay al menos uno, la tablet
+ *      compartida queda como OPERARIO: sigue andando al pie de la máquina,
+ *      pero los precios y la configuración piden un usuario con nombre.
+ */
+function identidad(req) {
+  if (req.usuario) return { rol: req.usuario.rol, origen: 'usuario' };
+  if (req.esLocal && !(seguridad().loginEnEstaPC && db.cantidadDuenosActivos() > 0)) {
+    return { rol: 'dueno', origen: 'local' };
+  }
+  const cookie = leerCookie(req.get('cookie'), COOKIE_ACCESO);
+  if (cookie && igualesSeguro(cookie, TOKEN_ACCESO)) {
+    return { rol: db.hayUsuarios() ? 'operario' : 'dueno', origen: 'clave' };
+  }
+  return null;
+}
+
+function tieneAcceso(req) {
+  return identidad(req) !== null;
+}
+
+/** Corta todo lo que no sea esta PC, un usuario o un equipo con la clave del taller. */
 function exigirAcceso(req, res, siguiente) {
-  if (tieneAcceso(req)) return siguiente();
-  res.status(401).json({ error: 'Este equipo necesita la clave del taller.', codigo: 'clave-requerida' });
+  const id = identidad(req);
+  if (id) { req.rol = id.rol; req.origen = id.origen; return siguiente(); }
+  res.status(401).json({ error: 'Este equipo necesita la clave del taller o un usuario.', codigo: 'clave-requerida' });
+}
+
+function cookieSegura(req) {
+  return EN_VERCEL || req.secure ? '; Secure' : '';
 }
 
 /* ---------------- API ---------------- */
@@ -271,10 +316,17 @@ const api = express.Router();
 
 // --- Acceso. Va antes del control: es la puerta para entrar.
 api.get('/acceso', (req, res) => {
+  const id = identidad(req);
   res.json({
-    autorizado: tieneAcceso(req),
+    autorizado: id !== null,
     local: req.esLocal,
     escrituraEfimera: EN_VERCEL && !ESCRITURA_EFIMERA_PERMITIDA,
+    hayUsuarios: db.hayUsuarios(),
+    rol: id?.rol || null,
+    origen: id?.origen || null,
+    usuario: usuarioPublico(req.usuario),
+    capacidades: id ? capacidades(id.rol) : null,
+    loginEnEstaPC: seguridad().loginEnEstaPC,
   });
 });
 
@@ -289,9 +341,38 @@ api.post('/acceso', (req, res) => {
     return res.status(401).json({ error: 'La clave no es correcta.', codigo: 'clave-incorrecta' });
   }
   frenoClave.exito(ip);
-  const seguro = EN_VERCEL || req.secure ? '; Secure' : '';
   res.setHeader('Set-Cookie',
-    `${COOKIE_ACCESO}=${TOKEN_ACCESO}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000${seguro}`);
+    `${COOKIE_ACCESO}=${TOKEN_ACCESO}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000${cookieSegura(req)}`);
+  res.json({ ok: true });
+});
+
+// --- Ingreso con usuario. Comparte el freno con la clave del taller: probar
+// contraseñas acá no puede ser un atajo para saltear el límite de allá.
+api.post('/sesion', (req, res) => {
+  const ip = String(req.socket.remoteAddress || '');
+  if (frenoClave.bloqueado(ip)) {
+    return res.status(429).json({ error: 'Demasiados intentos. Esperá unos minutos y probá de nuevo.' });
+  }
+  const datos = validar(z.object({ usuario: z.string().max(60), clave: z.string().max(200) }), req.body);
+  const u = db.usuarioPorNombre(normalizarUsuario(datos.usuario));
+  // Se verifica igual contra un hash señuelo: tardar distinto diría qué usuarios existen.
+  const valida = verificarClave(datos.clave, u?.hash || HASH_SEÑUELO) && u && u.activo;
+  if (!valida) {
+    frenoClave.fallo(ip);
+    return res.status(401).json({ error: 'Usuario o contraseña incorrectos.', codigo: 'ingreso-incorrecto' });
+  }
+  frenoClave.exito(ip);
+  const token = nuevoToken();
+  db.crearSesion(hashToken(token), u.id, DURACION_SESION_MS, req.get('user-agent'));
+  contextoPedido.run({ usuarioId: u.id }, () => db.log('ingreso', 'usuarios', u.id, null, u.nombre));
+  res.setHeader('Set-Cookie',
+    `${COOKIE_SESION}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(DURACION_SESION_MS / 1000)}${cookieSegura(req)}`);
+  res.json({ ok: true, usuario: usuarioPublico(u) });
+});
+
+api.delete('/sesion', (req, res) => {
+  if (req.tokenHash) db.cerrarSesion(req.tokenHash);
+  res.setHeader('Set-Cookie', `${COOKIE_SESION}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${cookieSegura(req)}`);
   res.json({ ok: true });
 });
 
@@ -302,6 +383,15 @@ api.use((req, res, siguiente) => {
   return exigirAcceso(req, res, siguiente);
 });
 
+// Qué puede hacer cada rol: se decide acá, por método y ruta, y no en la
+// interfaz. Ver src/server/usuarios.js.
+api.use((req, res, siguiente) => {
+  if (!req.rol) return siguiente(); // telemetría: tiene su propio control
+  const motivo = motivoDenegado(req.rol, req.method, req.path);
+  if (!motivo) return siguiente();
+  res.status(403).json({ error: motivo, codigo: 'sin-permiso' });
+});
+
 api.use((req, res, siguiente) => {
   if (!EN_VERCEL || ESCRITURA_EFIMERA_PERMITIDA || req.method === 'GET' || req.method === 'HEAD') return siguiente();
   res.status(503).json({
@@ -309,6 +399,92 @@ api.use((req, res, siguiente) => {
       'Usá KORT en la PC del taller, o configurá una base persistente antes de cargar datos reales.',
     codigo: 'almacenamiento-efimero',
   });
+});
+
+/* ---------------- Usuarios (sólo el dueño; ver usuarios.js) ---------------- */
+
+const esquemaUsuarioNuevo = z.object({
+  usuario: z.string().max(60),
+  nombre: z.string().trim().min(1).max(60),
+  rol: z.enum(ROLES),
+  clave: z.string().max(200),
+});
+const esquemaUsuarioCambio = z.object({
+  nombre: z.string().trim().min(1).max(60).optional(),
+  rol: z.enum(ROLES).optional(),
+  activo: z.boolean().optional(),
+  clave: z.string().max(200).optional(),
+});
+
+function listaUsuarios() {
+  const abiertas = db.sesionesAbiertas();
+  return db.usuarios().map((u) => ({ ...usuarioPublico(u), sesiones: abiertas[u.id] || 0 }));
+}
+
+api.get('/usuarios', (_req, res) => res.json(listaUsuarios()));
+
+api.post('/usuarios', (req, res) => {
+  const d = validar(esquemaUsuarioNuevo, req.body);
+  const usuario = normalizarUsuario(d.usuario);
+  if (!USUARIO_VALIDO.test(usuario)) {
+    return res.status(400).json({ error: 'El usuario va en minúsculas, sin espacios: letras, números, punto o guion (2 a 40).' });
+  }
+  const problema = problemaDeClave(d.clave);
+  if (problema) return res.status(400).json({ error: problema });
+  // El primero tiene que ser dueño: si fuera operario, al crearlo la clave
+  // del taller pasaría a operario y no quedaría nadie que pueda administrar
+  // desde otro equipo.
+  if (!db.hayUsuarios() && d.rol !== 'dueno') {
+    return res.status(400).json({ error: 'El primer usuario tiene que ser el dueño.' });
+  }
+  if (db.usuarioPorNombre(usuario)) return res.status(409).json({ error: `Ya existe el usuario ${usuario}.` });
+  const u = db.crearUsuario({ usuario, nombre: d.nombre, rol: d.rol, hash: hashClave(d.clave) }, req.operario);
+  res.status(201).json(usuarioPublico(u));
+});
+
+api.put('/usuarios/:id', (req, res) => {
+  const actual = db.usuarioPorId(req.params.id);
+  if (!actual) return res.status(404).json({ error: 'No existe ese usuario.' });
+  const d = validar(esquemaUsuarioCambio, req.body);
+  const cambios = {};
+  if (d.nombre !== undefined) cambios.nombre = d.nombre;
+  if (d.rol !== undefined) cambios.rol = d.rol;
+  if (d.activo !== undefined) cambios.activo = d.activo;
+  if (d.clave !== undefined) {
+    const problema = problemaDeClave(d.clave);
+    if (problema) return res.status(400).json({ error: problema });
+    cambios.hash = hashClave(d.clave);
+  }
+  const dejaDeSerDuenoActivo = actual.rol === 'dueno' && actual.activo
+    && ((cambios.rol && cambios.rol !== 'dueno') || cambios.activo === false);
+  if (dejaDeSerDuenoActivo && db.cantidadDuenosActivos() <= 1) {
+    return res.status(409).json({ error: 'Tiene que quedar al menos un dueño activo. Creá otro dueño antes.' });
+  }
+  const propio = req.usuario?.id === actual.id ? req.tokenHash : null;
+  res.json(usuarioPublico(db.actualizarUsuario(actual.id, cambios, req.operario, propio)));
+});
+
+// Cada uno cambia su propia contraseña, sabiendo la actual.
+api.put('/sesion/clave', (req, res) => {
+  if (!req.usuario) return res.status(400).json({ error: 'Entraste sin usuario: no hay contraseña propia que cambiar.' });
+  const d = validar(z.object({ actual: z.string().max(200), nueva: z.string().max(200) }), req.body);
+  if (!verificarClave(d.actual, req.usuario.hash)) return res.status(401).json({ error: 'La contraseña actual no es correcta.' });
+  const problema = problemaDeClave(d.nueva);
+  if (problema) return res.status(400).json({ error: problema });
+  db.actualizarUsuario(req.usuario.id, { hash: hashClave(d.nueva) }, req.operario, req.tokenHash);
+  res.json({ ok: true });
+});
+
+api.get('/seguridad', (_req, res) => res.json(seguridad()));
+
+api.put('/seguridad', (req, res) => {
+  const d = validar(z.object({ loginEnEstaPC: z.boolean() }), req.body);
+  // Prenderlo sin estar adentro con un usuario dueño dejaría esta PC afuera
+  // en el próximo pedido, sin nadie que sepa una contraseña.
+  if (d.loginEnEstaPC && !(req.usuario && req.usuario.rol === 'dueno')) {
+    return res.status(409).json({ error: 'Para pedir usuario también en esta PC, primero entrá con tu usuario de dueño.' });
+  }
+  res.json(db.escribir('seguridad', { ...seguridad(), ...d }, req.operario));
 });
 
 function validarEdicionRetazos(lista) {
@@ -728,6 +904,14 @@ api.put('/ordenes/:id', (req, res, siguiente) => {
   const actual = db.obtener('ordenes', id);
   if (!actual) return siguiente();
   const nuevoEstado = req.body?.estado;
+  // El operario mueve la OT de etapa y anota el tiempo real; no reescribe
+  // los ítems ni la cancela. Eso es una decisión comercial.
+  if (req.rol === 'operario') {
+    const ajenos = Object.keys(req.body || {}).filter((k) => !['estado', 'real'].includes(k));
+    if (ajenos.length || nuevoEstado === 'cancelado') {
+      return res.status(403).json({ error: 'Con un usuario de operario sólo se cambia la etapa y el tiempo real de la OT.', codigo: 'sin-permiso' });
+    }
+  }
   if (!nuevoEstado || nuevoEstado === actual.estado) {
     return res.json(db.actualizar('ordenes', id, req.body, req.operario));
   }
@@ -1115,7 +1299,14 @@ export function iniciarServidor() {
     console.log(`│  Salidas:  ./salidas  (PDF y DXF generados)        │`);
     console.log(`├${linea}┤`);
     console.log(`│  Clave para tablets y otras PC:  ${ACCESO.clave.padEnd(18)}│`);
-    console.log('│  (esta PC entra sin clave)                         │');
+    if (db.hayUsuarios()) {
+      console.log('│  (con usuarios: la clave entra como operario)      │');
+      console.log(seguridad().loginEnEstaPC
+        ? '│  (esta PC también pide usuario)                    │'
+        : '│  (esta PC entra sin clave)                         │');
+    } else {
+      console.log('│  (esta PC entra sin clave)                         │');
+    }
     if (!hayBundle) {
       console.log(`├${linea}┤`);
       console.log('│  ⚠  Front sin compilar — corré:  npm run build     │');

@@ -56,7 +56,12 @@ const servidor = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1'
 const URL_APP = `http://127.0.0.1:${servidor.address().port}/`;
 const api = async (ruta, init) => (await fetch(URL_APP + 'api/' + ruta, init)).json();
 
-const navegador = await chromium.launch(process.env.KORT_CHROMIUM ? { executablePath: process.env.KORT_CHROMIUM } : {});
+/* `kort.local` apunta a esta misma máquina, pero con otro nombre: para el
+   servidor es una tablet de la LAN (no es "esta PC"). */
+const navegador = await chromium.launch({
+  ...(process.env.KORT_CHROMIUM ? { executablePath: process.env.KORT_CHROMIUM } : {}),
+  args: ['--host-resolver-rules=MAP kort.local 127.0.0.1'],
+});
 const pagina = await navegador.newPage({ viewport: { width: 1440, height: 900 } });
 pagina.setDefaultTimeout(15000);
 
@@ -111,6 +116,10 @@ async function esperarAviso(texto) {
  */
 const campo = (etiqueta) => pagina.locator(
   `xpath=//label[normalize-space(.)="${etiqueta}"]/following-sibling::*[1]/descendant-or-self::*[self::input or self::textarea][1]`
+).first();
+
+const campoEn = (raiz, etiqueta) => raiz.locator(
+  `xpath=.//label[normalize-space(.)="${etiqueta}"]/following-sibling::*[1]/descendant-or-self::*[self::input or self::textarea][1]`
 ).first();
 
 /** "$ 12.000" → 12000 */
@@ -523,6 +532,44 @@ try {
     await pagina.getByText('Cola de taller').waitFor();
     await pagina.waitForTimeout(500);
     assert.equal((await api('tandas')).filter((t) => t.estado !== 'deshecha').length, 0);
+  });
+
+  /* ================================================================== */
+  grupo('Usuarios y login');
+
+  await test('el dueño crea su usuario en esta PC y una tablet entra con él', async () => {
+    await ir('/config');
+    await pagina.getByRole('tab', { name: /Usuarios/ }).click();
+    await pagina.getByText('Crear el usuario del dueño').waitFor();
+    const form = pagina.locator('form').filter({ hasText: 'Crear usuario' });
+    await campoEn(form, 'Nombre').fill('Santiago Prueba');
+    await campoEn(form, 'Usuario').fill('santi');
+    await campoEn(form, 'Contraseña').fill('secreta1');
+    await form.getByRole('button', { name: 'Crear usuario' }).click();
+    await esperarAviso('Usuario santi creado');
+    assert.equal((await api('usuarios')).length, 1);
+
+    // Otro equipo: ve la pantalla de ingreso, entra y su nombre queda arriba.
+    const ctx = await navegador.newContext({ viewport: { width: 1280, height: 860 } });
+    const tablet = await ctx.newPage();
+    const erroresTablet = [];
+    tablet.on('pageerror', (e) => erroresTablet.push(e.message));
+    const lan = URL_APP.replace('127.0.0.1', 'kort.local');
+    await tablet.goto(lan);
+    await tablet.getByRole('heading', { name: 'Entrar a KORT' }).waitFor();
+    await campoEn(tablet, 'Usuario').fill('santi');
+    await campoEn(tablet, 'Contraseña').fill('mala-clave');
+    await tablet.getByRole('button', { name: 'Entrar' }).click();
+    await tablet.getByText('Usuario o contraseña incorrectos').waitFor();
+    await campoEn(tablet, 'Contraseña').fill('secreta1');
+    await tablet.getByRole('button', { name: 'Entrar' }).click();
+    await tablet.locator('header').getByText('Santiago Prueba').waitFor();
+    // Salir vuelve a pedir usuario: la tablet no tenía la clave del taller.
+    await tablet.locator('header').getByText('Santiago Prueba').click();
+    await tablet.getByRole('button', { name: 'Salir' }).click();
+    await tablet.getByRole('heading', { name: 'Entrar a KORT' }).waitFor();
+    await ctx.close();
+    assert.deepEqual(erroresTablet, []);
   });
 
 } finally {

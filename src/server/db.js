@@ -181,6 +181,52 @@ const ESQUEMA = [
   CREATE UNIQUE INDEX IF NOT EXISTS ux_telemetria_muestra
     ON telemetria_maquina(maquina_id, muestra_id) WHERE muestra_id IS NOT NULL;
   `,
+
+  /* v6 - usuarios con rol, sesiones, y el taller como dueño de cada fila --
+     Todo es ALTER ... ADD COLUMN con valor por defecto: las filas que ya
+     existen quedan en el taller 'principal' sin reescribir nada. Ver
+     docs/MULTITALLER.md para lo que falta antes de tener dos talleres. */
+  `
+  CREATE TABLE IF NOT EXISTS talleres (
+    id     TEXT PRIMARY KEY,
+    nombre TEXT NOT NULL,
+    creado TEXT NOT NULL
+  );
+  INSERT OR IGNORE INTO talleres (id, nombre, creado) VALUES ('principal', 'Taller principal', datetime('now'));
+
+  CREATE TABLE IF NOT EXISTS usuarios (
+    id        TEXT PRIMARY KEY,
+    taller_id TEXT NOT NULL DEFAULT 'principal' REFERENCES talleres(id),
+    usuario   TEXT NOT NULL,
+    nombre    TEXT NOT NULL,
+    rol       TEXT NOT NULL CHECK (rol IN ('dueno', 'oficina', 'operario')),
+    hash      TEXT NOT NULL,
+    activo    INTEGER NOT NULL DEFAULT 1,
+    creado    TEXT NOT NULL,
+    modificado TEXT NOT NULL,
+    ultimo_ingreso TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS ux_usuarios_usuario ON usuarios(usuario);
+
+  CREATE TABLE IF NOT EXISTS sesiones (
+    token_hash TEXT PRIMARY KEY,
+    usuario_id TEXT NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+    creada     TEXT NOT NULL,
+    expira     TEXT NOT NULL,
+    ultimo_uso TEXT,
+    agente     TEXT
+  );
+  CREATE INDEX IF NOT EXISTS ix_sesiones_usuario ON sesiones(usuario_id);
+
+  ALTER TABLE clientes ADD COLUMN taller_id TEXT NOT NULL DEFAULT 'principal';
+  ALTER TABLE presupuestos ADD COLUMN taller_id TEXT NOT NULL DEFAULT 'principal';
+  ALTER TABLE ordenes ADD COLUMN taller_id TEXT NOT NULL DEFAULT 'principal';
+  ALTER TABLE piezas ADD COLUMN taller_id TEXT NOT NULL DEFAULT 'principal';
+  ALTER TABLE precios_material ADD COLUMN taller_id TEXT NOT NULL DEFAULT 'principal';
+  ALTER TABLE telemetria_maquina ADD COLUMN taller_id TEXT NOT NULL DEFAULT 'principal';
+  ALTER TABLE bitacora ADD COLUMN taller_id TEXT NOT NULL DEFAULT 'principal';
+  ALTER TABLE bitacora ADD COLUMN usuario_id TEXT;
+  `,
 ];
 
 const COLECCIONES = {
@@ -498,11 +544,115 @@ export class DB {
     return `${anio}-${String(v).padStart(4, '0')}`;
   }
 
+  /**
+   * `operario` es el nombre que firma. Con una sesión real el servidor pone
+   * el nombre del usuario y, por `usuarioActual()`, su id: la bitácora
+   * distingue "lo escribió la tablet" (sin usuario_id) de "lo hizo Fulano".
+   */
   log(tipo, entidad, entidadId, detalle, operario = null) {
+    let usuarioId = null;
+    try { usuarioId = this.usuarioActual?.() || null; } catch { /* sin contexto */ }
     try {
-      this.db.run('INSERT INTO bitacora (fecha, tipo, entidad, entidad_id, detalle, operario) VALUES (?,?,?,?,?,?)',
-        [new Date().toISOString(), tipo, entidad || null, entidadId || null, detalle || null, operario || null]);
+      this.db.run('INSERT INTO bitacora (fecha, tipo, entidad, entidad_id, detalle, operario, usuario_id) VALUES (?,?,?,?,?,?,?)',
+        [new Date().toISOString(), tipo, entidad || null, entidadId || null, detalle || null, operario || null, usuarioId]);
     } catch {}
+  }
+
+  /* ---------------- Usuarios y sesiones ---------------- */
+
+  usuarios() {
+    return this.db.all('SELECT * FROM usuarios ORDER BY activo DESC, nombre');
+  }
+
+  usuarioPorId(id) {
+    return this.db.get('SELECT * FROM usuarios WHERE id = ?', [id]) || null;
+  }
+
+  usuarioPorNombre(usuario) {
+    return this.db.get('SELECT * FROM usuarios WHERE usuario = ?', [usuario]) || null;
+  }
+
+  /** Dueños activos: no se puede quedar en cero, o nadie administra más. */
+  cantidadDuenosActivos() {
+    return this.db.get("SELECT COUNT(*) AS n FROM usuarios WHERE rol = 'dueno' AND activo = 1").n;
+  }
+
+  hayUsuarios() {
+    return this.db.get('SELECT COUNT(*) AS n FROM usuarios WHERE activo = 1').n > 0;
+  }
+
+  crearUsuario({ usuario, nombre, rol, hash }, firma = null) {
+    const ahora = new Date().toISOString();
+    const id = nuevoId();
+    this.db.run(
+      `INSERT INTO usuarios (id, usuario, nombre, rol, hash, activo, creado, modificado)
+       VALUES (?,?,?,?,?,1,?,?)`,
+      [id, usuario, nombre, rol, hash, ahora, ahora]
+    );
+    this.log('alta', 'usuarios', id, `${usuario} (${rol})`, firma);
+    return this.usuarioPorId(id);
+  }
+
+  /** `cambios` puede traer nombre, rol, activo o hash. Desactivar o cambiar
+      la contraseña cierra las sesiones abiertas (menos `salvoToken`). */
+  actualizarUsuario(id, cambios, firma = null, salvoToken = null) {
+    const actual = this.usuarioPorId(id);
+    if (!actual) return null;
+    const nuevo = {
+      nombre: cambios.nombre ?? actual.nombre,
+      rol: cambios.rol ?? actual.rol,
+      activo: cambios.activo === undefined ? actual.activo : (cambios.activo ? 1 : 0),
+      hash: cambios.hash ?? actual.hash,
+    };
+    this.db.run('UPDATE usuarios SET nombre = ?, rol = ?, activo = ?, hash = ?, modificado = ? WHERE id = ?',
+      [nuevo.nombre, nuevo.rol, nuevo.activo, nuevo.hash, new Date().toISOString(), id]);
+    if (!nuevo.activo || cambios.hash || nuevo.rol !== actual.rol) {
+      this.db.run('DELETE FROM sesiones WHERE usuario_id = ? AND token_hash IS NOT ?', [id, salvoToken]);
+    }
+    const que = Object.keys(cambios).map((k) => (k === 'hash' ? 'contraseña' : k)).join(', ');
+    this.log('modificación', 'usuarios', id, `${actual.usuario}: ${que}`, firma);
+    return this.usuarioPorId(id);
+  }
+
+  crearSesion(tokenHash, usuarioId, duracionMs, agente = null) {
+    const ahora = new Date();
+    this.db.run('INSERT INTO sesiones (token_hash, usuario_id, creada, expira, ultimo_uso, agente) VALUES (?,?,?,?,?,?)',
+      [tokenHash, usuarioId, ahora.toISOString(), new Date(ahora.getTime() + duracionMs).toISOString(),
+       ahora.toISOString(), agente ? String(agente).slice(0, 200) : null]);
+    this.db.run('UPDATE usuarios SET ultimo_ingreso = ? WHERE id = ?', [ahora.toISOString(), usuarioId]);
+    // Limpieza de paso: las vencidas no sirven y no hace falta un proceso aparte.
+    this.db.run('DELETE FROM sesiones WHERE expira < ?', [ahora.toISOString()]);
+  }
+
+  /** La sesión vigente con su usuario activo, o null. */
+  sesion(tokenHash) {
+    const f = this.db.get(
+      `SELECT s.token_hash, s.expira, s.ultimo_uso, u.*
+         FROM sesiones s JOIN usuarios u ON u.id = s.usuario_id
+        WHERE s.token_hash = ? AND u.activo = 1`, [tokenHash]);
+    if (!f) return null;
+    const ahora = new Date();
+    if (new Date(f.expira) < ahora) {
+      this.db.run('DELETE FROM sesiones WHERE token_hash = ?', [tokenHash]);
+      return null;
+    }
+    // Se anota el uso como mucho una vez por hora: escribir en cada pedido
+    // sería una escritura a disco por tecla del cotizador.
+    if (!f.ultimo_uso || ahora - new Date(f.ultimo_uso) > 3600_000) {
+      this.db.run('UPDATE sesiones SET ultimo_uso = ? WHERE token_hash = ?', [ahora.toISOString(), tokenHash]);
+    }
+    return f;
+  }
+
+  cerrarSesion(tokenHash) {
+    this.db.run('DELETE FROM sesiones WHERE token_hash = ?', [tokenHash]);
+  }
+
+  sesionesAbiertas() {
+    const ahora = new Date().toISOString();
+    return Object.fromEntries(this.db.all(
+      'SELECT usuario_id, COUNT(*) AS n FROM sesiones WHERE expira >= ? GROUP BY usuario_id', [ahora]
+    ).map((r) => [r.usuario_id, r.n]));
   }
 
   bitacora(limite = 100) {

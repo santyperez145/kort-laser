@@ -25,9 +25,25 @@ export const usarEstado = create((set, get) => ({
   listo: false,
   errorConexion: null,
   requiereClave: false,
+  /* Quién está usando KORT en este equipo: usuario, rol, de dónde sale el
+     acceso y qué puede hacer. La interfaz sólo lo usa para no ofrecer lo que
+     el servidor va a negar; el permiso lo decide el servidor. */
+  acceso: null,
+
+  async cargarAcceso() {
+    const acceso = await api.get('acceso');
+    set({ acceso });
+    return acceso;
+  },
 
   async cargar() {
     try {
+      const acceso = await get().cargarAcceso();
+      if (!acceso.autorizado) {
+        const e = new Error('Este equipo necesita la clave del taller o un usuario.');
+        e.codigo = 'clave-requerida';
+        throw e;
+      }
       const [config, materiales, maquinas, retazos, clientes, ordenes] = await Promise.all([
         api.get('config'),
         api.get('materiales'),
@@ -158,6 +174,12 @@ export const usarTema = create((set, get) => ({
     aplicar(get().oscuro);
   },
 }));
+
+/** ¿Puede el rol actual hacer esto? Sin datos de acceso, se asume que sí:
+    el servidor igual decide, y negar de más dejaría la PC del taller muda. */
+export function usarPuede(capacidad) {
+  return usarEstado((s) => s.acceso?.capacidades?.[capacidad] ?? true);
+}
 
 export const usarOperario = create((set) => ({
   nombre: (localStorage.getItem('kort-operario') || '').trim(),
