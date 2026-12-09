@@ -21,8 +21,7 @@ import { VisorNesting } from '@/componentes/visores/VisorNesting';
 import { gruposCombinables, armarTanda, tandasActivas, puedeDeshacerTanda } from '@core/tandas.js';
 import { retazoSeguroDePrograma } from '@core/produccion.js';
 import { generarDXFNesting, resumenOrdenDeCorte } from '@core/dxf-write.js';
-import { avisarOrdenYEntradas, largoEntradaLaser } from '../cotizador/acciones';
-import { aplicarMicroUniones } from '@core/micro-uniones.js';
+import { avisarOrdenYEntradas, largoEntradaLaser, formasDeMaquina } from '../cotizador/acciones';
 
 export function usarTandas() {
   return useQuery({ queryKey: ['tandas'], queryFn: () => api.get('tandas'), refetchInterval: 15000 });
@@ -115,12 +114,11 @@ export function VistaTanda({ tanda, ordenes, alCerrar }) {
   };
 
   const exportar = () => {
-    const formas = Object.fromEntries(Object.entries(tanda.formas || {}).map(([id, f]) => {
-      const mu = tanda.microUniones?.[id];
-      return [id, mu?.activa ? aplicarMicroUniones(f, mu) : f];
-    }));
+    const m = formasDeMaquina(tanda.formas || {}, tanda.microUniones || {}, { materialId: tanda.materialId, espesor: tanda.espesor, gas: tanda.gas || 'N2' });
+    if (m.error) return toast.error(m.error);
+    const formas = m.formas;
     for (const ch of tanda.layout) {
-      const dxf = generarDXFNesting(ch, formas, { espesor: tanda.espesor, titulo: `KORT - Tanda ${tanda.numero} - Chapa ${ch.indice} - ${ch.w}x${ch.h} mm` });
+      const dxf = generarDXFNesting(ch, formas, { espesor: tanda.espesor, leyendaKerf: m.kerf.leyenda, titulo: `KORT - Tanda ${tanda.numero} - Chapa ${ch.indice} - ${ch.w}x${ch.h} mm` });
       const nombre = `tanda-${tanda.numero}-chapa${ch.indice}.dxf`;
       descargar(nombre, dxf, 'application/dxf');
       api.guardarArchivo(nombre, dxf, 'dxf').catch(() => {});

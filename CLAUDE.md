@@ -580,6 +580,19 @@ por ocupar la máquina, y el aviso es de error.
   listón; "choque" es una pieza con riesgo de vuelco que recibe un rápido
   posterior por encima. Una pieza con micro-uniones cuenta como sujeta.
 
+- **La sangría se compensa en UN solo lugar.** `kerf.js`. Por defecto el DXF
+  sale con la geometría del plano y el título dice el kerf a cargar en el CAM
+  (CypCut/FSCUT compensan). Sólo con `maquina.optica.compensarEnDXF` KORT
+  desplaza la geometría: exterior hacia afuera, agujeros hacia adentro, media
+  sangría, esquinas convexas en arco y cóncavas recortadas; los arcos siguen
+  siendo arcos. Compensar en los dos lados deja la pieza una sangría entera
+  más grande sin aviso. Se compensa ANTES de las micro-uniones (un contorno
+  abierto no tiene lado) y `trasladarMicroUniones()` las reancla. Un radio o
+  ranura menor que la sangría bloquea el DXF: no se acomoda. La sangría sale
+  de `optica.sangrias` medidas por material/gas/espesor (cuadrado de prueba,
+  pieza y agujero: `medirSangria`), interpolada entre dos medidas y NUNCA
+  extrapolada; si no, la general o la estimada, y el DXF dice cuál.
+
 - **Las entradas nunca se inventan.** `entradas.js` perfora en el descarte
   (adentro del agujero, afuera del contorno) y, en una chapa anidada, sin
   tocar otra pieza. Si no hay lugar devuelve `tipo: null` con el motivo; no

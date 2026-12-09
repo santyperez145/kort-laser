@@ -6706,6 +6706,134 @@ test('la posición del cabezal recorre la simulación de punta a punta', () => {
 });
 
 /* ================================================================== */
+grupo('Compensación de sangría (kerf)');
+
+const KF = await import('../src/core/kerf.js');
+const GEO = await import('../src/core/geometry.js');
+
+/** Distancia mínima y máxima de un contorno compensado al original. */
+function distanciasAlOriginal(orig, comp) {
+  const a = flattenPath(orig, 0.001), b = flattenPath(comp, 0.001);
+  const dseg = (p, [ax, ay], [bx, by]) => {
+    const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy;
+    const t = l ? Math.max(0, Math.min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / l)) : 0;
+    return Math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy);
+  };
+  let min = Infinity, max = 0;
+  for (const p of b) {
+    let d = Infinity;
+    for (let i = 0; i < a.length - 1; i++) d = Math.min(d, dseg(p, a[i], a[i + 1]));
+    min = Math.min(min, d); max = Math.max(max, d);
+  }
+  return { min, max };
+}
+
+test('un rectángulo con agujero: la pieza crece y el agujero achica media sangría, exacto', () => {
+  const pl = makeShape(rect(0, 0, 100, 50), [circle(50, 25, 5)]);
+  const c = KF.compensarPieza(pl, 0.2);
+  assert.equal(c.errores.length, 0);
+  const b = pathBBox(c.shape.outer);
+  assert.ok(Math.abs(b.w - 100.2) < 1e-9 && Math.abs(b.h - 50.2) < 1e-9);
+  // Esquinas redondas de radio 0,1 (el haz es redondo): A + P·h + π·h²
+  assert.ok(Math.abs(GEO.pathArea(c.shape.outer) - (5000 + 300 * 0.1 + Math.PI * 0.01)) < 1e-6);
+  assert.ok(Math.abs(Math.abs(GEO.pathArea(c.shape.holes[0])) - Math.PI * 4.9 ** 2) < 1e-6);
+  // Siguen siendo arcos: nada se aplanó
+  assert.equal(c.shape.holes[0].segs.length, 1);
+  assert.equal(c.shape.holes[0].segs[0].t, 'A');
+});
+
+test('esquinas cóncavas, radios, colisos y contornos horarios quedan a media sangría exacta', () => {
+  const casos = [
+    makeShape(polyline([[0, 0], [100, 0], [100, 30], [30, 30], [30, 80], [0, 80]])),
+    makeShape(polyline([[0, 0], [0, 80], [30, 80], [30, 30], [100, 30], [100, 0]])), // horario
+    makeShape(rect(0, 0, 100, 50, 8), [slot(50, 25, 40, 10, 30), polyline([[10, 10], [10, 40], [25, 40], [25, 25], [18, 25], [18, 10]])]),
+    // Mordida semicircular cóncava en el lado de abajo
+    makeShape({ closed: true, segs: [GEO.line(0, 0, 40, 0), GEO.arc(50, 0, 10, Math.PI, 0, false), GEO.line(60, 0, 100, 0), GEO.line(100, 0, 100, 50), GEO.line(100, 50, 0, 50), GEO.line(0, 50, 0, 0)] }),
+  ];
+  for (const sh of casos) {
+    const c = KF.compensarPieza(sh, 0.3);
+    assert.equal(c.errores.length, 0, JSON.stringify(c.errores));
+    const ext = distanciasAlOriginal(sh.outer, c.shape.outer);
+    assert.ok(Math.abs(ext.min - 0.15) < 2e-3 && Math.abs(ext.max - 0.15) < 2e-3, `exterior ${ext.min} ${ext.max}`);
+    assert.ok(Math.abs(GEO.pathArea(c.shape.outer)) > Math.abs(GEO.pathArea(sh.outer)), 'el exterior crece');
+    (sh.holes || []).forEach((h, k) => {
+      const d = distanciasAlOriginal(h, c.shape.holes[k]);
+      assert.ok(Math.abs(d.min - 0.15) < 2e-3 && Math.abs(d.max - 0.15) < 2e-3, `agujero ${k}: ${d.min} ${d.max}`);
+      assert.ok(Math.abs(GEO.pathArea(c.shape.holes[k])) < Math.abs(GEO.pathArea(h)), 'el agujero achica');
+    });
+    assert.equal(auditarFabricabilidad(c.shape, { espesor: 2 }).bloqueado, false, 'la pieza compensada sigue siendo cortable');
+  }
+});
+
+test('lo que no se puede compensar se bloquea, no se acomoda', () => {
+  assert.ok(KF.compensarPieza(makeShape(rect(0, 0, 50, 50), [circle(25, 25, 0.08)]), 0.2).errores[0].msg.includes('radio'));
+  assert.ok(KF.compensarPieza(makeShape(rect(0, 0, 50, 50), [rect(10, 10, 0.2, 20)]), 0.3).errores.length > 0, 'ranura más angosta que la sangría');
+  assert.ok(KF.desplazarContorno({ closed: false, segs: [GEO.line(0, 0, 10, 0)] }, 0.1).error.includes('abierto'));
+  assert.equal(KF.compensarPieza(makeShape(rect(0, 0, 50, 50), [circle(25, 25, 0.08)]), 0.2).shape, null);
+});
+
+test('una pieza de varias partes se compensa entera', () => {
+  const dos = { ...makeShape(rect(0, 0, 50, 50)), partes: [{ outer: rect(0, 0, 50, 50), holes: [] }, { outer: rect(60, 0, 30, 30), holes: [circle(75, 15, 5)] }] };
+  const c = KF.compensarPieza(dos, 0.2);
+  assert.equal(c.shape.partes.length, 2);
+  assert.ok(Math.abs(pathBBox(c.shape.partes[1].outer).w - 30.2) < 1e-9);
+  assert.ok(Math.abs(c.shape.partes[1].holes[0].segs[0].r - 4.9) < 1e-12);
+});
+
+test('qué sangría usar: medida, interpolada, general o estimada, y nunca extrapolada', () => {
+  const maq = { optica: { sangrias: [
+    { materialId: 'acero-sae1010', gas: 'O2', espesor: 2, mm: 0.2 },
+    { materialId: 'acero-sae1010', gas: 'O2', espesor: 6, mm: 0.4 },
+  ] } };
+  assert.deepEqual(KF.sangriaPara(maq, { materialId: 'acero-sae1010', espesor: 2, gas: 'O2' }).mm, 0.2);
+  const i = KF.sangriaPara(maq, { materialId: 'acero-sae1010', espesor: 4, gas: 'O2' });
+  assert.equal(i.origen, 'interpolada');
+  assert.equal(i.mm, 0.3);
+  assert.equal(KF.sangriaPara(maq, { materialId: 'acero-sae1010', espesor: 10, gas: 'O2' }).origen, 'sin datos', 'fuera de lo medido no se extrapola');
+  assert.equal(KF.sangriaPara(maq, { materialId: 'acero-sae1010', espesor: 2, gas: 'N2' }).origen, 'sin datos', 'otro gas es otra sangría');
+  assert.equal(KF.sangriaPara({ optica: { sangriaMedida: 0.18 } }, { materialId: 'x', espesor: 3 }).origen, 'medida general');
+});
+
+test('la sangría del cuadrado de prueba cancela el error de escala', () => {
+  const r = KF.medirSangria({ nominal: 100, pieza: 99.85, agujero: 100.17 });
+  assert.equal(r.mm, 0.16);
+  assert.ok(Math.abs(r.escala - 1.0001) < 1e-9);
+  assert.equal(KF.medirSangria({ nominal: 100, pieza: 99.85 }).mm, 0.15);
+  assert.ok(KF.medirSangria({ nominal: 100, pieza: 101 }).error, 'una pieza más grande que el nominal no es sangría');
+});
+
+test('por defecto el DXF sale sin compensar y dice cuánto cargar en el CAM', () => {
+  const maq = { optica: { sangrias: [{ materialId: 'a', gas: 'N2', espesor: 2, mm: 0.15 }] } };
+  const sin = KF.kerfDeExportacion(maq, { materialId: 'a', espesor: 2, gas: 'N2' });
+  assert.equal(sin.compensar, false);
+  assert.equal(sin.kerf, 0);
+  assert.match(sin.leyenda, /cargar kerf 0\.15 mm/);
+  const con = KF.kerfDeExportacion({ optica: { ...maq.optica, compensarEnDXF: true } }, { materialId: 'a', espesor: 2, gas: 'N2' });
+  assert.equal(con.kerf, 0.15);
+  assert.match(con.leyenda, /NO compensar en el CAM/);
+  // Sin valor conocido no se compensa aunque esté pedido
+  assert.equal(KF.kerfDeExportacion({ optica: { compensarEnDXF: true } }, { materialId: 'a', espesor: 2 }).compensar, false);
+  const r = nest([{ id: 'p', nombre: 'p', w: 150, h: 100, cantidad: 2, shape: PLACA_OC }], { w: 1000, h: 600 }, OPTS_B);
+  assert.match(DW.generarDXFNesting(r.chapas[0], { p: PLACA_OC }, { espesor: 2, leyendaKerf: sin.leyenda }), /cargar kerf 0\.15 mm/);
+});
+
+test('las micro-uniones se ponen DESPUÉS de compensar, en los mismos lados', () => {
+  const sh = makeShape(rect(0, 0, 60, 40), [circle(30, 20, 6)]);
+  const plan = planificarMicroUniones(sh, { espesor: 1.5, material: acero, modo: 'si' });
+  assert.ok(plan.activa);
+  const sinKerf = KF.formaParaDXF(sh, { kerf: 0, microUniones: plan });
+  assert.deepEqual(sinKerf.shape.outer, aplicarMicroUniones(sh, plan).outer, 'sin sangría queda igual que antes');
+  const con = KF.formaParaDXF(sh, { kerf: 0.2, microUniones: plan });
+  assert.equal(con.errores.length, 0);
+  // Mismo número de tramos abiertos: cada puente parte una recta en dos
+  const rectas = (p) => p.segs.filter((s) => s.t === 'L').length;
+  assert.equal(rectas(con.shape.outer) - 4, rectas(sinKerf.shape.outer) - 4);
+  // Y cada hueco del contorno abierto está sobre el contorno compensado (a 0,1 del original)
+  const ext = distanciasAlOriginal(sh.outer, { closed: false, segs: con.shape.outer.segs });
+  assert.ok(Math.abs(ext.max - 0.1) < 2e-3);
+});
+
+/* ================================================================== */
 grupo('Tandas: varias OT en la misma chapa');
 
 const T = await import('../src/core/tandas.js');

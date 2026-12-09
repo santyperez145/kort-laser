@@ -23,6 +23,7 @@ import { Campo, Entrada } from '@/componentes/ui/campos';
 import { Insignia } from '@/componentes/ui/insignia';
 import { Aviso, Barra } from '@/componentes/ui/varios';
 import { BotonCalculadorConsumibles } from '@/componentes/CalculadorConsumibles';
+import { SangriaMaquina } from '@/componentes/SangriaMaquina';
 import { cn } from '@/lib/utils';
 
 import { calcularEstructura, calcularCostoHoraMaquina } from '@core/costos.js';
@@ -357,6 +358,8 @@ function TarjetaMaquina({ m, i, sim, estructura, calibracion, avisos, set, setCo
                   ))}
                 </div>
               ) : null}
+
+              <SangriaMaquina maquina={m} materiales={materiales} alCambiarOptica={(k, v) => setOptica(i, k, v)} />
             </div>
           ) : null}
 

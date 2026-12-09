@@ -14,7 +14,7 @@ import { descargar } from '@/lib/formato';
 import { miniatura } from '@/lib/miniatura';
 import { generarDXF, generarDXFNesting, resumenOrdenDeCorte } from '@core/dxf-write.js';
 import { auditarFabricabilidad } from '@core/fabricabilidad.js';
-import { aplicarMicroUniones } from '@core/micro-uniones.js';
+import { formaParaDXF, kerfDeExportacion } from '@core/kerf.js';
 import { generarPresupuestoPDF, generarOrdenTrabajoPDF, generarEtiquetasPiezasPDF } from '@core/quote-pdf.js';
 import { listaDeCompra } from '@core/compras.js';
 import { mensajePresupuesto, enlaceWhatsApp, enlaceMail } from '@core/envio.js';
@@ -40,8 +40,26 @@ export function miniaturasDeItems(resueltos) {
   return m;
 }
 
-function shapeProduccion(shape, r) {
-  return r?.microUniones?.activa ? aplicarMicroUniones(shape, r.microUniones) : shape;
+/**
+ * Las formas como se mandan a la máquina: compensadas por la sangría si la
+ * máquina lo pide (kerf.js) y con sus micro-uniones, en ese orden. Si una
+ * pieza no se puede compensar, no sale ningún DXF: compensada a medias
+ * sería una pieza mal medida.
+ *
+ * @param {Object} formas        { id: shape }
+ * @param {Object} microPorId    { id: plan de micro-uniones }
+ * @param {Object} datos         { materialId, espesor, gas }
+ */
+export function formasDeMaquina(formas, microPorId, datos) {
+  const laser = (usarEstado.getState().maquinas || []).find((m) => m.tipo === 'laser') || {};
+  const k = kerfDeExportacion(laser, datos);
+  const out = {};
+  for (const [id, sh] of Object.entries(formas)) {
+    const r = formaParaDXF(sh, { kerf: k.kerf, microUniones: microPorId?.[id] || null });
+    if (r.errores.length) return { error: `No se puede compensar la sangría (${k.mm} mm): ${r.errores[0].msg}`, kerf: k };
+    out[id] = r.shape;
+  }
+  return { formas: out, kerf: k };
 }
 
 export function descargarDXFItem(item, resuelto, r = null) {
@@ -52,9 +70,11 @@ export function descargarDXFItem(item, resuelto, r = null) {
 
   // Las líneas de plegado ya viajan dentro de shape.pliegues: no repetirlas
   // acá, o el CAM recibiría cada una dos veces y las cortaría.
-  const dxf = generarDXF([{ shape: shapeProduccion(resuelto.shape, r) }], {
+  const m = formasDeMaquina({ p: resuelto.shape }, { p: r?.microUniones }, datosKerf(item, r));
+  if (m.error) return toast.error(m.error);
+  const dxf = generarDXF([{ shape: m.formas.p }], {
     titulo: `KORT - ${item.nombre}`,
-    subtitulo: `${item.materialId} ${item.espesor} mm - Cantidad ${item.cantidad}`,
+    subtitulo: `${item.materialId} ${item.espesor} mm - Cantidad ${item.cantidad} - ${m.kerf.leyenda}`,
   });
   const nombre = `${limpio(item.nombre)}-${item.espesor}mm.dxf`;
   descargar(nombre, dxf, 'application/dxf');
@@ -69,9 +89,11 @@ export function descargarDXFNesting(item, resuelto, r) {
   const auditoria = auditarFabricabilidad(resuelto.shape, { espesor:item.espesor, mesa:r.nesting.chapa });
   if (auditoria.bloqueado) return toast.error(`Nesting bloqueado: ${auditoria.errores[0].msg}`);
   let n = 0;
-  const shape = shapeProduccion(resuelto.shape, r);
+  const m = formasDeMaquina({ p: resuelto.shape }, { p: r?.microUniones }, datosKerf(item, r));
+  if (m.error) return toast.error(m.error);
+  const shape = m.formas.p;
   for (const chapa of r.nesting.layout) {
-    const dxf = generarDXFNesting(chapa, { p: shape }, { lineaComun: r.nesting.lineaComun || null, espesor: item.espesor });
+    const dxf = generarDXFNesting(chapa, { p: shape }, { lineaComun: r.nesting.lineaComun || null, espesor: item.espesor, leyendaKerf: m.kerf.leyenda });
     const nombre = `nesting-${limpio(item.nombre)}-chapa${chapa.indice}.dxf`;
     descargar(nombre, dxf, 'application/dxf');
     api.guardarArchivo(nombre, dxf, 'dxf').catch(() => {});
@@ -79,6 +101,8 @@ export function descargarDXFNesting(item, resuelto, r) {
   }
   avisarOrdenYEntradas(n, resumenOrdenDeCorte(r.nesting.layout[0], { p: shape }, { espesor: item.espesor, largoEntrada: largoEntradaLaser() }));
 }
+
+const datosKerf = (item, r) => ({ materialId: item.materialId, espesor: item.espesor, gas: r?.gasTipo || 'N2' });
 
 /** El largo de entrada de la fibra, el mismo que cobra el cotizador. */
 export function largoEntradaLaser() {
