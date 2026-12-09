@@ -341,15 +341,19 @@ export const PIEZAS = [
     descripcion:
       'Bandeja de 4 lados con alivios en esquina. Es la pieza plegada más pedida: gabinetes, tapas, bateas, contenedores.',
     params: [
-      P('L', 'Largo interior', 300, { min: 10, unidad: 'mm' }),
-      P('A', 'Ancho interior', 200, { min: 10, unidad: 'mm' }),
-      P('H', 'Altura de pared', 60, { min: 3, unidad: 'mm' }),
+      /* Cotas EXTERIORES. El desarrollo de abajo descuenta la deducción de
+         pliegue (BD), que se define sobre cotas exteriores: la etiqueta decía
+         "interior" y la pieza salía 2 × espesor más chica de lo que pedía el
+         cliente que daba la medida de adentro. La cuenta no cambió; cambió
+         el nombre para que diga lo que la cuenta hace. */
+      P('L', 'Largo exterior', 300, { min: 10, unidad: 'mm' }),
+      P('A', 'Ancho exterior', 200, { min: 10, unidad: 'mm' }),
+      P('H', 'Altura de pared (exterior)', 60, { min: 3, unidad: 'mm' }),
       S('esquina', 'Alivio de esquina', 'redondo', [
         { v: 'redondo', t: 'Redondo (recomendado)' },
         { v: 'recto', t: 'Recto' },
         { v: 'ninguno', t: 'Sin alivio (para soldar)' },
       ]),
-      P('pestana', 'Pestaña de cierre (0 = sin)', 0, { min: 0, unidad: 'mm' }),
       P('diaFijacion', 'Ø agujeros de fijación en el fondo', 0, { min: 0, unidad: 'mm' }),
       P('margenFijacion', 'Margen de fijación', 20, { min: 0, unidad: 'mm' }),
     ],
@@ -417,7 +421,8 @@ export const PIEZAS = [
         pliegues,
         plegado: { pliegues: 4, largoPliegue: Math.max(p.L, p.A), angulo: 90, herramentales: 1 },
         desarrollo: { desarrollo: W, sumaBD: 2 * BD, cantidadPliegues: 4, pliegues: [{ matrizV: V, radioInterno: Ri, BD, kFactor: K, alaMinima: 0.65 * V + t, toneladas: 0 }] },
-        modelo3D: { tipo: 'bandeja', L: p.L, A: p.A, H: p.H, t },
+        // El visor toma medidas interiores (le suma las paredes), igual que la tapa.
+        modelo3D: { tipo: 'bandeja', L: p.L - 2 * t, A: p.A - 2 * t, H: p.H, t },
         alas: [p.H, p.H],
         avisos:
           p.H < 0.65 * V + t
