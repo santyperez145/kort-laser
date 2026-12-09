@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ClipboardCheck, Factory, Layers3, Plus, TriangleAlert, Wrench, X } from 'lucide-react';
+import { Check, ClipboardCheck, Factory, PlayCircle, Layers3, Plus, TriangleAlert, Wrench, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { usarEstado } from '@/lib/estado';
@@ -10,6 +10,7 @@ import { Boton } from '@/componentes/ui/boton';
 import { Insignia, InsigniaEstado } from '@/componentes/ui/insignia';
 import { Aviso, Barra } from '@/componentes/ui/varios';
 import { VisorNesting } from '@/componentes/visores/VisorNesting';
+import { SimuladorCorte } from '@/componentes/visores/SimuladorCorte';
 import { Campo, Entrada, Selector, Opcion } from '@/componentes/ui/campos';
 import { resumenTaller, retazoSeguroDePrograma } from '@core/produccion.js';
 import { ACCIONES_NO_CONFORMIDAD, CAUSAS_NO_CONFORMIDAD, resumenCalidad } from '@core/calidad.js';
@@ -58,6 +59,9 @@ function Clasificador({ orden, guardarEvento, guardarCalidad }) {
   const [programaId, setProgramaId] = useState(orden.planProduccion?.programas?.[0]?.id || '');
   const [chapa, setChapa] = useState(0);
   const [rechazo, setRechazo] = useState(null);
+  const [simulando, setSimulando] = useState(false);
+  const materiales = usarEstado((s) => s.materiales);
+  const laser = usarEstado((s) => s.laser());
   useEffect(() => { setProgramaId(orden.planProduccion?.programas?.[0]?.id || ''); setChapa(0); }, [orden.id]);
   const programas = orden.planProduccion?.programas || [];
   const programa = programas.find((p) => p.id === programaId) || programas[0];
@@ -85,11 +89,22 @@ function Clasificador({ orden, guardarEvento, guardarCalidad }) {
     <div className="flex flex-wrap gap-2">
       {programas.map((p, i) => <Boton key={p.id} tam="sm" tono={p.id === programa.id ? 'corte' : 'neutro'} onClick={() => { setProgramaId(p.id); setChapa(0); }}>Programa {i + 1}</Boton>)}
       {(programa.layout || []).map((_, i) => <Boton key={i} tam="sm" tono={i === chapa ? 'acero' : 'fantasma'} onClick={() => setChapa(i)}>Chapa {i + 1}</Boton>)}
+      {programa.formas ? <Boton tam="sm" tono={simulando ? 'corte' : 'neutro'} className="ml-auto" data-prueba="ot-simular" onClick={() => setSimulando((v) => !v)}><PlayCircle/>{simulando ? 'Volver a clasificar' : 'Simular corte'}</Boton> : null}
     </div>
     <div className="grid gap-3 sm:grid-cols-4">
       <Insignia tono="gris">{resumen.pendientes} pendientes</Insignia><Insignia tono="verde">{resumen.retiradas} retiradas</Insignia><Insignia tono="rojo">{resumen.rechazadas} rechazadas</Insignia><Insignia tono="amarillo">{resumen.reposiciones} a recortar</Insignia>
     </div>
-    <VisorNesting nesting={{ layout: programa.layout }} indiceChapa={chapa} estados={estados} alPieza={alPieza} alto={440} />
+    {simulando && programa.formas
+      ? <div className="overflow-hidden rounded-xl border border-borde">
+          {/* La geometría congelada con la OT: lo vendido, no un recálculo */}
+          <SimuladorCorte
+            chapa={programa.layout?.[chapa]} shapesById={programa.formas}
+            microUniones={Object.entries(programa.microUniones || {}).filter(([, m]) => m?.activa).map(([id]) => id)}
+            material={materiales.find((m) => m.id === programa.materialId)} espesor={programa.espesor}
+            gas={programa.gas || undefined} maquina={laser} alto={440}
+          />
+        </div>
+      : <VisorNesting nesting={{ layout: programa.layout }} indiceChapa={chapa} estados={estados} alPieza={alPieza} alto={440} />}
     {rechazo && <div className="rounded-xl border border-peligro-500/40 bg-peligro-500/5 p-3">
       <div className="flex items-center justify-between gap-2"><b className="text-sm">Rechazar pieza · chapa {rechazo.chapaIndice+1}, posición {rechazo.piezaIndice+1}</b><Boton tam="iconoSm" tono="fantasma" onClick={()=>setRechazo(null)}><X/></Boton></div>
       <p className="mt-1 text-xs text-tenue">La causa queda unida a esta OT, programa, chapa y posición del nesting.</p>
