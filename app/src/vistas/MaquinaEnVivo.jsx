@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Area, AreaChart, CartesianGrid, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { Activity, AlertTriangle, Cpu, Gauge, PlayCircle, Radio, ShieldCheck } from 'lucide-react';
+import { Activity, AlertTriangle, Cpu, Gauge, CirclePause, PlayCircle, Radio, ShieldCheck, WifiOff, Zap } from 'lucide-react';
 import { api } from '@/lib/api';
 import { Panel, PanelCab, PanelTitulo, PanelCuerpo, Vacio } from '@/componentes/ui/panel';
 import { Aviso } from '@/componentes/ui/varios';
@@ -29,6 +29,19 @@ function duracion(seg) {
   return h ? `${h} h ${m} min` : `${m} min`;
 }
 
+/** De dónde salen las horas de haz. Se dice siempre: no es lo mismo el
+    contador de la fuente que una deducción por el estado del CNC. */
+const FUENTE_EMISION = {
+  contador: 'contador de la fuente',
+  potencia: 'potencia óptica muestreada',
+  estado: 'cota superior: tiempo produciendo, incluye rápidos',
+};
+
+function horasTexto(h) {
+  if (h == null) return '—';
+  return h < 1 ? `${num(h * 60, 0)} min` : `${num(h, 2)} h`;
+}
+
 function Kpi({ titulo, valor, detalle, Icono }) {
   return <Panel><PanelCuerpo><div className="flex items-start justify-between"><div><div className="text-[10px] font-bold uppercase tracking-wide text-tenue">{titulo}</div><div className="mt-1 text-2xl font-bold tabular-nums text-tinta">{valor}</div><div className="mt-1 text-[11px] text-suave">{detalle}</div></div><Icono className="size-5 text-corte-500" /></div></PanelCuerpo></Panel>;
 }
@@ -48,6 +61,9 @@ export function VistaMaquinaEnVivo() {
   const r = data?.resumen;
   const u = r?.ultima;
   const [estadoTexto, estadoTono] = ESTADO[u?.estado] || ['Sin datos', 'gris'];
+  const act = data?.actividad;
+  const em = act?.emision;
+  const alarmas = act?.alarmas || [];
 
   return <div className="space-y-4">
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -65,6 +81,17 @@ export function VistaMaquinaEnVivo() {
       <Kpi titulo="Avance" valor={u?.progreso != null ? pct(u.progreso, 0) : '—'} detalle={u?.gas ? `gas ${u.gas}` : 'sin dato de proceso'} Icono={Gauge} />
       <Kpi titulo="Disponibilidad observada" valor={r?.disponibilidad == null ? '—' : pct(r.disponibilidad * 100, 1)} detalle="produciendo ÷ tiempo conectado planificado" Icono={Cpu} />
     </div>
+
+    {act ? <div className="grid gap-3 sm:grid-cols-3">
+      <Kpi
+        titulo="Horas de haz"
+        valor={horasTexto(em?.horas)}
+        detalle={em?.fuente ? `${FUENTE_EMISION[em.fuente]}${em.fuente === 'contador' && em.resolucionContador >= 1 ? ' · cuenta horas enteras (± 1 h)' : ''}${em.descartes?.length ? ` · ${em.descartes.length} lectura(s) imposibles descartadas` : ''}` : 'sin datos'}
+        Icono={Zap}
+      />
+      <Kpi titulo="Tiempo ocioso" valor={duracion(act.ocioso.segundos)} detalle={`en espera ${duracion(act.ocioso.inactiva)} · pausada ${duracion(act.ocioso.pausada)}`} Icono={CirclePause} />
+      <Kpi titulo="Sin señal" valor={duracion(act.sinSenal.segundos)} detalle={act.sinSenal.cortes ? `${act.sinSenal.cortes} corte(s) de la pasarela: no se atribuyen a nadie` : 'la pasarela no se cortó'} Icono={WifiOff} />
+    </div> : null}
 
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
       <Panel className="xl:col-span-2">
@@ -111,11 +138,23 @@ export function VistaMaquinaEnVivo() {
       <Panel>
         <PanelCab><AlertTriangle className="size-3.5 text-alerta-500" /><PanelTitulo>Alarmas recientes</PanelTitulo></PanelCab>
         <PanelCuerpo sinPad>
-          {r?.alarmas?.length ? <div>{r.alarmas.map((a, i) => <div key={`${a.fecha}-${i}`} className="border-b border-borde p-3 last:border-0"><div className="flex justify-between gap-2"><Insignia tono="rojo">{a.estado}</Insignia><span className="text-[10px] text-tenue">{hora(a.fecha)}</span></div><div className="mt-1 text-[12px] text-tinta">{a.alarma || 'Parada informada por el controlador'}</div><div className="mt-1 text-[10px] text-suave">{a.programa || 'sin programa'}</div></div>)}</div> : <Vacio icono={<ShieldCheck />} titulo="Sin alarmas en el período" detalle="Las alarmas del controlador quedan trazadas con fecha y programa." />}
+          {alarmas.length ? <div>{alarmas.map((a) => <div key={`${a.desde}-${a.texto}`} className="border-b border-borde p-3 last:border-0"><div className="flex justify-between gap-2"><Insignia tono={a.abierta ? 'rojo' : 'amarillo'}>{a.abierta ? 'activa' : duracion(a.segundos)}</Insignia><span className="text-[10px] text-tenue">{hora(a.desde)}{a.abierta ? '' : ` – ${hora(a.hasta)}`}</span></div><div className="mt-1 text-[12px] text-tinta">{a.texto}</div><div className="mt-1 text-[10px] text-suave">{a.fuente === 'fuente' ? 'fuente láser' : 'control CNC'} · {a.programa || 'sin programa'}</div></div>)}</div> : <Vacio icono={<ShieldCheck />} titulo="Sin alarmas en el período" detalle="Las alarmas del controlador y de la fuente quedan trazadas con inicio, fin y programa." />}
         </PanelCuerpo>
       </Panel>
     </div>
 
     {r ? <Panel><PanelCab><PanelTitulo>Tiempo observado por estado</PanelTitulo></PanelCab><PanelCuerpo><div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-6">{Object.entries(r.segundosPorEstado || {}).map(([estado, seg]) => <div key={estado} className="rounded-lg border border-borde bg-panel-alto p-3"><div className="text-[10px] uppercase text-tenue">{ESTADO[estado]?.[0] || estado}</div><div className="mt-1 font-semibold tabular-nums">{duracion(seg)}</div></div>)}</div><p className="mt-3 text-[11px] text-suave">No se muestra OEE hasta disponer de ciclo ideal y piezas buenas/rechazadas confiables. La disponibilidad sola no se disfraza de OEE.</p></PanelCuerpo></Panel> : null}
+
+    {act?.ocioso?.paradas?.length ? <Panel>
+      <PanelCab><CirclePause className="size-3.5 text-alerta-500" /><PanelTitulo>Paradas de {Math.round(act.ocioso.paradaMinSeg / 60)} min o más</PanelTitulo></PanelCab>
+      <PanelCuerpo sinPad>
+        {act.ocioso.paradas.map((p) => <div key={p.desde} className="flex items-center justify-between gap-3 border-b border-borde px-4 py-2 text-[12px] last:border-0">
+          <span className="tabular-nums text-suave">{hora(p.desde)} – {hora(p.hasta)}</span>
+          <Insignia tono={ESTADO[p.estado]?.[1] || 'gris'}>{ESTADO[p.estado]?.[0] || p.estado}</Insignia>
+          <span className="flex-1 truncate text-tenue">{p.programa ? `después de ${p.programa}` : ''}</span>
+          <strong className="tabular-nums">{duracion(p.segundos)}</strong>
+        </div>)}
+      </PanelCuerpo>
+    </Panel> : null}
   </div>;
 }

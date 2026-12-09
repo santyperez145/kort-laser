@@ -85,7 +85,12 @@ function normalizarLaser(l) {
 export function normalizarMuestra(muestra = {}, ahora = new Date()) {
   const estado = ESTADOS_VALIDOS.has(muestra.estado) ? muestra.estado : 'inactiva';
   const fecha = new Date(muestra.fecha || ahora);
+  // El id lo pone la pasarela al LEER: es lo que permite reenviar un lote
+  // cuya respuesta se perdió sin duplicar muestras. Las que no traen id
+  // (el simulador, un puente viejo) siguen entrando como antes.
+  const id = String(muestra.id || '').trim().slice(0, 80) || null;
   return {
+    id,
     maquinaId: String(muestra.maquinaId || muestra.maquina_id || 'laser-3kw').trim().slice(0, 80),
     fecha: Number.isNaN(fecha.getTime()) ? ahora.toISOString() : fecha.toISOString(),
     estado,

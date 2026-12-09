@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
+import net from 'node:net';
 import { execFileSync } from 'node:child_process';
 import {
   esPedidoLocal, nombreDeHost, generarClave, normalizarClave, tokenDeAcceso, igualesSeguro,
@@ -75,7 +76,11 @@ import { diametroPunto, sangria, revisarCabezal, fichaOptica } from '../src/core
 import { planificarMicroUniones, aplicarMicroUniones, anchoMicroUnion } from '../src/core/micro-uniones.js';
 import { planReposicion, requerimientosDeCotizacion } from '../src/core/reposicion.js';
 import { normalizarMuestra, resumirTelemetria, serieTelemetria, recorridoCabezal } from '../src/core/telemetria.js';
-import { decodificar, anchoDe, armarMuestra } from '../scripts/puente-maquina.js';
+import { decodificar, anchoDe, armarMuestra, vaciarCola } from '../scripts/puente-maquina.js';
+import { crearAdaptador } from '../scripts/pasarela/adaptadores/index.js';
+import { FUNCION as MODBUS_FUNCION, textoAlarma } from '../scripts/pasarela/adaptadores/modbus-tcp.js';
+import { ColaPersistente } from '../scripts/pasarela/cola.js';
+import { actividadMaquina, alarmasMaquina, horasEmision } from '../src/core/actividad-maquina.js';
 import { crearPlanProduccion, aplicarEventoTaller, resumenTaller, retazoSeguroDePrograma } from '../src/core/produccion.js';
 import { fotoCostoPrevisto, costoRealDeOrden, materialConsumido, tasasDeHoy } from '../src/core/costo-real.js';
 import { aplicarEventoCalidad, evaluarMedicion, resumenCalidad } from '../src/core/calidad.js';
@@ -97,16 +102,29 @@ let ok = 0;
 let fallos = 0;
 const errores = [];
 
+/* Un test que devuelve una promesa se ESPERA antes del resumen. Antes no:
+   `fn()` devolvía la promesa, se contaba como superado en el acto y un
+   rechazo posterior se perdía porque el proceso ya había salido con 0. Así
+   estuvo escondido un fallo real del lector de PDF. */
+const asincronos = [];
+
 function test(nombre, fn) {
-  try {
-    fn();
-    ok++;
-    console.log(`  \x1b[32m✓\x1b[0m ${nombre}`);
-  } catch (e) {
+  const falla = (e) => {
     fallos++;
     errores.push({ nombre, e });
     console.log(`  \x1b[31m✗\x1b[0m ${nombre}`);
     console.log(`      ${e.message.split('\n')[0]}`);
+  };
+  const pasa = () => {
+    ok++;
+    console.log(`  \x1b[32m✓\x1b[0m ${nombre}`);
+  };
+  try {
+    const r = fn();
+    if (r && typeof r.then === 'function') asincronos.push(Promise.resolve(r).then(pasa, falla));
+    else pasa();
+  } catch (e) {
+    falla(e);
   }
 }
 
@@ -4255,7 +4273,13 @@ test('el PDF vectorial da la medida exacta, sin calibrar', () => {
     cerca(bb.w, 400, 0.01, 'el ancho sale exacto');
     cerca(bb.h, 250, 0.01, 'el alto sale exacto');
     assert.equal(p.agujeros, 2);
-    cerca(shapeArea(p.shape), 400 * 250 - 2 * 40 * 40, 0.1, 'el área sale exacta');
+    /* El generador de PDF de prueba escribe coordenadas con 2 decimales de
+       punto: ±0,005 pt = ±0,0018 mm por coordenada. Sobre el perímetro de la
+       placa y los dos agujeros (~1.940 mm) eso da hasta ~3,5 mm² de área, así
+       que pedir 0,1 mm² era exigirle al lector más precisión de la que trae el
+       archivo. El fallo estuvo escondido porque `test()` no esperaba promesas.
+       El lector sí es exacto: ancho y alto salen a 0,01 mm. */
+    cerca(shapeArea(p.shape), 400 * 250 - 2 * 40 * 40, 3.5, 'el área sale exacta a la precisión del PDF');
   });
 });
 
@@ -5283,12 +5307,12 @@ test('el puente no implementa ninguna función de escritura Modbus', () => {
      un código de escritura, este test lo frena. Escribir un registro de una
      fuente láser desde un tablero de sólo lectura no puede pasar por
      accidente. */
-  const fuente = fs.readFileSync(new URL('../scripts/puente-maquina.js', import.meta.url), 'utf8');
+  const fuente = fs.readFileSync(new URL('../scripts/pasarela/adaptadores/modbus-tcp.js', import.meta.url), 'utf8');
   for (const prohibido of [/writeSingleCoil/i, /writeRegister/i, /forceCoil/i, /fn\s*=\s*(5|6|15|16)/]) {
     assert.ok(!prohibido.test(fuente), `el puente no debe contener ${prohibido}`);
   }
   // Y el mapa de funciones sólo tiene lectura.
-  const mapa = fuente.match(/const FUNCION = \{[^}]*\}/)[0];
+  const mapa = fuente.match(/export const FUNCION = \{[^}]*\}/)[0];
   assert.ok(/holding: 3/.test(mapa) && /input: 4/.test(mapa));
   assert.ok(!/[:\s](5|6|15|16),/.test(mapa), 'ningún código de escritura en el mapa');
 });
@@ -5786,6 +5810,327 @@ test('una OT vieja sin foto compara sólo horas y lo dice', () => {
   assert.equal(r.completo, false);
   assert.equal(r.horasReales, 600 / 3600);
 });
+
+/* ================================================================== */
+grupo('Conexión con la máquina: actividad, cola y pasarela');
+
+async function testAsync(nombre, fn) {
+  try {
+    await fn();
+    ok++;
+    console.log(`  \x1b[32m✓\x1b[0m ${nombre}`);
+  } catch (e) {
+    fallos++;
+    errores.push({ nombre, e });
+    console.log(`  \x1b[31m✗\x1b[0m ${nombre}`);
+    console.log(`      ${e.message.split('\n')[0]}`);
+  }
+}
+
+/** Una muestra por segundo desde `t0`, con el estado que diga `f(i)`. */
+function serieMaquina(segundos, f, t0 = Date.UTC(2026, 11, 9, 12, 0, 0)) {
+  return Array.from({ length: segundos }, (_, i) => ({
+    fecha: new Date(t0 + i * 1000).toISOString(), ...f(i),
+  }));
+}
+const T0 = Date.UTC(2026, 11, 9, 12, 0, 0);
+const enT = (seg) => new Date(T0 + seg * 1000);
+
+test('los episodios suman lo mismo que el resumen del tablero', () => {
+  // Si no, la misma pantalla mostraría dos totales distintos para el turno.
+  const m = serieMaquina(600, (i) => ({ estado: i < 200 ? 'produciendo' : i < 400 ? 'inactiva' : 'pausada' }));
+  const ahora = enT(605);
+  const act = actividadMaquina(m, ahora);
+  const res = resumirTelemetria(m, ahora);
+  const sumaEp = act.episodios.reduce((s, e) => s + e.segundos, 0);
+  assert.ok(Math.abs(sumaEp - res.tiempoConectado) < 1e-6, `${sumaEp} vs ${res.tiempoConectado}`);
+  assert.equal(act.ocioso.inactiva, res.segundosPorEstado.inactiva);
+  assert.equal(act.ocioso.pausada, res.segundosPorEstado.pausada);
+  assert.deepEqual(act.episodios.map((e) => e.estado), ['produciendo', 'inactiva', 'pausada']);
+});
+
+test('un hueco de señal es "sin señal", no parada ni producción', () => {
+  /* La pasarela se cae cuando se corta la luz: atribuirle esos minutos al
+     último estado conocido diría que la máquina siguió cortando a oscuras. */
+  const antes = serieMaquina(60, () => ({ estado: 'produciendo' }));
+  const despues = serieMaquina(60, () => ({ estado: 'produciendo' }), T0 + 20 * 60000);
+  const act = actividadMaquina([...antes, ...despues], new Date(T0 + 20 * 60000 + 61000));
+  const sinSenal = act.episodios.filter((e) => e.estado === 'sin-senal');
+  assert.equal(sinSenal.length, 1);
+  // 20 min de hueco menos los 30 s de tope que cubre la última muestra previa.
+  assert.ok(Math.abs(act.sinSenal.segundos - (20 * 60 - 59 - 30)) < 1, String(act.sinSenal.segundos));
+  assert.equal(act.ocioso.segundos, 0, 'el hueco no se cuenta como ocio');
+  assert.ok(act.emision.porEstado * 3600 < 200, 'ni como producción');
+});
+
+test('las paradas cortas suman al ocio pero no se listan', () => {
+  const m = serieMaquina(900, (i) => ({
+    estado: i < 60 ? 'inactiva' : i < 300 ? 'produciendo' : i < 600 ? 'pausada' : 'produciendo',
+  }));
+  const act = actividadMaquina(m, enT(900));
+  assert.equal(act.ocioso.segundos, 60 + 300);
+  assert.equal(act.ocioso.paradas.length, 1, 'sólo la de 5 min (≥ 2 min)');
+  assert.equal(act.ocioso.paradas[0].estado, 'pausada');
+  assert.equal(act.ocioso.paradas[0].segundos, 300);
+});
+
+test('preparar no es ocio, y apagada tampoco', () => {
+  const m = serieMaquina(300, (i) => ({ estado: i < 100 ? 'apagada' : i < 200 ? 'preparando' : 'inactiva' }));
+  const act = actividadMaquina(m, enT(300));
+  assert.equal(act.ocioso.segundos, 100);
+  assert.equal(act.ocioso.preparando, 100);
+});
+
+test('diez muestras con la misma alarma son UNA alarma; un texto nuevo abre otra', () => {
+  const m = serieMaquina(40, (i) => (
+    i < 10 ? { estado: 'produciendo' }
+      : i < 20 ? { estado: 'alarma', alarma: 'Colisión del cabezal' }
+        : i < 25 ? { estado: 'alarma', alarma: 'Presión de gas baja' }
+          : { estado: 'inactiva' }
+  ));
+  const al = alarmasMaquina(m, enT(40));
+  assert.equal(al.length, 2);
+  assert.equal(al[0].texto, 'Colisión del cabezal');
+  assert.equal(al[0].segundos, 10);
+  assert.equal(al[1].segundos, 5);
+  assert.ok(!al[0].abierta && !al[1].abierta);
+});
+
+test('una alarma de la FUENTE cuenta aunque el CNC esté en espera', () => {
+  const m = serieMaquina(10, () => ({ estado: 'inactiva', laser: { alarma: 'Temperatura del chiller alta' } }));
+  const al = alarmasMaquina(m, enT(10));
+  assert.equal(al.length, 1);
+  assert.equal(al[0].fuente, 'fuente');
+  assert.ok(al[0].abierta, 'sigue activa en la última muestra y hay señal');
+});
+
+test('una alarma no se estira a través de un hueco de señal', () => {
+  const a = serieMaquina(5, () => ({ estado: 'alarma', alarma: 'E-STOP' }));
+  const b = serieMaquina(5, () => ({ estado: 'alarma', alarma: 'E-STOP' }), T0 + 3600000);
+  const al = alarmasMaquina([...a, ...b], new Date(T0 + 3600000 + 5000));
+  assert.equal(al.length, 2, 'son dos episodios: no sabemos qué pasó en la hora del medio');
+  assert.ok(al.every((x) => x.segundos < 60));
+});
+
+test('horas de emisión: el contador de la fuente le gana al estado', () => {
+  // 2 h de producción con el contador subiendo 1,5 h: los rápidos no emiten.
+  const m = serieMaquina(7200, (i) => ({ estado: 'produciendo', laser: { horasEmitiendo: 1000 + (i / 7199) * 1.5 } }));
+  const e = horasEmision(m, enT(7200));
+  assert.equal(e.fuente, 'contador');
+  assert.ok(Math.abs(e.horas - 1.5) < 1e-6, String(e.horas));
+  assert.ok(e.porEstado > 1.99, 'el estado da la cota superior');
+  assert.equal(e.cotaSuperior, false);
+});
+
+test('un contador de horas ENTERAS que salta 1 en un segundo no se descarta', () => {
+  // Muchas fuentes cuentan horas enteras: 1203 → 1204 entre dos muestras.
+  const m = serieMaquina(120, (i) => ({ estado: 'produciendo', laser: { horasEmitiendo: i < 60 ? 1203 : 1204 } }));
+  const e = horasEmision(m, enT(120));
+  assert.equal(e.descartes.length, 0);
+  assert.equal(e.horas, 1);
+  assert.equal(e.resolucionContador, 1, 'y se informa la resolución: en un turno es ± 1 h');
+});
+
+test('un salto imposible del contador se descarta y se cuenta, y un reinicio no resta', () => {
+  /* Palabras invertidas en un uint32: 1203 h se lee como 78.839.808 h. Se ve
+     creíble en un tablero y destruye cualquier total. */
+  const m = [
+    ...serieMaquina(10, () => ({ estado: 'produciendo', laser: { horasEmitiendo: 1203.0 } })),
+    { fecha: enT(10).toISOString(), estado: 'produciendo', laser: { horasEmitiendo: 78839808 } },
+    { fecha: enT(11).toISOString(), estado: 'produciendo', laser: { horasEmitiendo: 2 } },
+    { fecha: enT(3611).toISOString(), estado: 'produciendo', laser: { horasEmitiendo: 2.5 } },
+  ];
+  const e = horasEmision(m, enT(3612));
+  assert.equal(e.descartes.length, 1);
+  assert.equal(e.reinicios, 1);
+  assert.ok(Math.abs(e.horas - 0.5) < 1e-9, String(e.horas));
+});
+
+test('sin contador, la potencia; sin potencia, el estado marcado como cota superior', () => {
+  const conPot = serieMaquina(100, (i) => ({ estado: 'produciendo', laser: { potenciaW: i % 2 ? 2400 : 0 } }));
+  const a = horasEmision(conPot, enT(100));
+  assert.equal(a.fuente, 'potencia');
+  assert.ok(Math.abs(a.horas * 3600 - 50) < 1e-6);
+  const b = horasEmision(serieMaquina(100, () => ({ estado: 'produciendo' })), enT(100));
+  assert.equal(b.fuente, 'estado');
+  assert.equal(b.cotaSuperior, true);
+  const c = horasEmision([], enT(0));
+  assert.equal(c.horas, null, 'sin muestras no hay número, ni siquiera cero');
+});
+
+test('la muestra lleva el id de la pasarela, y sin id sigue entrando', () => {
+  assert.equal(normalizarMuestra({ estado: 'inactiva', id: 'abc' }).id, 'abc');
+  assert.equal(normalizarMuestra({ estado: 'inactiva' }).id, null);
+});
+
+test('la pasarela fecha la muestra al LEER, no al enviar', () => {
+  // Una muestra que pasó una hora en la cola tiene que caer en su minuto.
+  const cuando = new Date('2026-12-09T08:00:00Z');
+  const m = armarMuestra({ 'laser.potenciaW': 0 }, { maquinaId: 'laser-3kw' }, cuando);
+  assert.equal(m.fecha, cuando.toISOString());
+  assert.ok(m.id && m.id.length >= 16);
+  assert.notEqual(armarMuestra({}, {}, cuando).id, m.id);
+});
+
+test('una alarma leída por código: de la fuente va al bloque láser, del CNC pone estado alarma', () => {
+  const f = armarMuestra({ _alarma: 'Código de alarma 7', 'laser.potenciaW': 0 }, { alarma: { origen: 'fuente' } });
+  assert.equal(f.laser.alarma, 'Código de alarma 7');
+  assert.equal(f.estado, 'inactiva', 'la fuente en falla no inventa el estado del CNC');
+  const c = armarMuestra({ _alarma: 'Fin de carrera X+' }, { alarma: { origen: 'cnc' } });
+  assert.equal(c.estado, 'alarma');
+  assert.equal(c.alarma, 'Fin de carrera X+');
+  assert.equal(textoAlarma(0, {}), null, '0 es sin alarma');
+  assert.equal(textoAlarma(12, { 12: 'Sobretemperatura' }), 'Sobretemperatura');
+  assert.equal(textoAlarma(13, {}), 'Código de alarma 13', 'un código sin texto se informa igual');
+});
+
+test('OPC UA y MTConnect avisan qué falta en vez de fingir que andan', () => {
+  for (const adaptador of ['opcua', 'mtconnect']) {
+    assert.throws(() => crearAdaptador({ adaptador }), /todavía no está implementado/);
+  }
+  assert.throws(() => crearAdaptador({ adaptador: 'fanuc-magico' }), /desconocido/);
+});
+
+test('ningún archivo de la pasarela tiene códigos de escritura Modbus', () => {
+  const dir = new URL('../scripts/pasarela/', import.meta.url);
+  const archivos = [];
+  const recorrer = (u) => {
+    for (const e of fs.readdirSync(u, { withFileTypes: true })) {
+      const hijo = new URL(e.name + (e.isDirectory() ? '/' : ''), u);
+      if (e.isDirectory()) recorrer(hijo); else if (e.name.endsWith('.js')) archivos.push(hijo);
+    }
+  };
+  recorrer(dir);
+  archivos.push(new URL('../scripts/puente-maquina.js', import.meta.url));
+  assert.ok(archivos.length >= 4);
+  for (const a of archivos) {
+    const fuente = fs.readFileSync(a, 'utf8');
+    for (const prohibido of [/writeSingleCoil/i, /writeRegister/i, /writeMultiple/i, /forceCoil/i, /fn\s*=\s*(5|6|15|16)\b/, /writeUInt8\(\s*(5|6|15|16|0x0?[56fF]|0x10)\s*,\s*7\)/]) {
+      assert.ok(!prohibido.test(fuente), `${a.pathname.split('/').pop()} no debe contener ${prohibido}`);
+    }
+  }
+  assert.deepEqual(MODBUS_FUNCION, { holding: 3, input: 4 });
+});
+
+const dirCola = fs.mkdtempSync(path.join(os.tmpdir(), 'kort-cola-'));
+
+test('la cola guarda en disco y sobrevive a reabrirla', () => {
+  const ruta = path.join(dirCola, 'a.jsonl');
+  const c = new ColaPersistente({ ruta });
+  for (let i = 0; i < 5; i++) c.agregar({ id: `m${i}`, programa: 'Señal ñandú' });
+  const r = c.leer(3);
+  assert.deepEqual(r.muestras.map((m) => m.id), ['m0', 'm1', 'm2']);
+  c.confirmar(r.hasta);
+  // Se "reinicia la PC": otra instancia sobre el mismo archivo.
+  const c2 = new ColaPersistente({ ruta });
+  assert.deepEqual(c2.leer(10).muestras.map((m) => m.id), ['m3', 'm4'], 'con acentos el desplazamiento en bytes sigue bien');
+  c2.confirmar(c2.leer(10).hasta);
+  assert.equal(c2.bytesPendientes, 0);
+  assert.equal(fs.statSync(ruta).size, 0, 'vacía se trunca');
+});
+
+test('una línea cortada por un apagón no traba la cola', () => {
+  const ruta = path.join(dirCola, 'b.jsonl');
+  fs.writeFileSync(ruta, JSON.stringify({ id: 'ok1' }) + '\n{"id":"rot');
+  const c = new ColaPersistente({ ruta });
+  c.agregar({ id: 'ok2' });
+  const r = c.leer(10);
+  assert.deepEqual(r.muestras.map((m) => m.id), ['ok1']);
+  assert.equal(c.corruptas, 1, 'la rota se salta y se cuenta (se pegó con la siguiente)');
+});
+
+test('con la cola llena se tiran las MÁS VIEJAS y se cuentan', () => {
+  const ruta = path.join(dirCola, 'c.jsonl');
+  const c = new ColaPersistente({ ruta, maxBytes: 2000 });
+  for (let i = 0; i < 200; i++) c.agregar({ id: `m${String(i).padStart(3, '0')}` });
+  assert.ok(c.bytesPendientes <= 2000);
+  assert.ok(c.descartadas > 0);
+  const ids = c.leer(1000).muestras.map((m) => m.id);
+  assert.equal(ids.at(-1), 'm199', 'lo último leído se conserva');
+  assert.equal(ids.length + c.descartadas, 200, 'nada se pierde sin contarse');
+});
+
+await testAsync('vaciar la cola: en orden, y si KORT no responde no se pierde nada', async () => {
+  const c = new ColaPersistente({ ruta: path.join(dirCola, 'd.jsonl') });
+  for (let i = 0; i < 1200; i++) c.agregar({ id: `m${i}` });
+  const recibidas = [];
+  let caido = true;
+  const enviar = async (lote) => {
+    if (caido) return { ok: false, status: 0, reintentar: true, detalle: 'ECONNREFUSED' };
+    recibidas.push(...lote.map((m) => m.id));
+    return { ok: true, status: 200 };
+  };
+  const r1 = await vaciarCola(c, enviar);
+  assert.equal(r1.enviadas, 0);
+  assert.ok(r1.error);
+  assert.ok(c.bytesPendientes > 0, 'con KORT caído todo queda en la cola');
+  caido = false;
+  const r2 = await vaciarCola(c, enviar, { lote: 500 });
+  assert.equal(r2.enviadas, 1200);
+  assert.equal(recibidas[0], 'm0');
+  assert.equal(recibidas.at(-1), 'm1199');
+  assert.ok(recibidas.every((id, i) => id === `m${i}`), 'FIFO estricto');
+});
+
+await testAsync('el adaptador Modbus lee un equipo de prueba y reconecta si se corta', async () => {
+  // Un "equipo" Modbus TCP mínimo: responde lecturas (3/4) y rechaza todo lo demás.
+  const registros = new Map([[100, 2400], [101, 245], [200, 0], [201, 1203]]);
+  const vistos = [];
+  const servidor = net.createServer((s) => {
+    s.on('data', (b) => {
+      const tid = b.readUInt16BE(0), unidad = b.readUInt8(6), fn = b.readUInt8(7);
+      vistos.push(fn);
+      if (fn !== 3 && fn !== 4) {
+        const r = Buffer.alloc(9); r.writeUInt16BE(tid, 0); r.writeUInt16BE(3, 4); r.writeUInt8(unidad, 6); r.writeUInt8(fn | 0x80, 7); r.writeUInt8(1, 8);
+        return s.write(r);
+      }
+      const dir = b.readUInt16BE(8), cant = b.readUInt16BE(10);
+      const r = Buffer.alloc(9 + cant * 2);
+      r.writeUInt16BE(tid, 0); r.writeUInt16BE(3 + cant * 2, 4); r.writeUInt8(unidad, 6); r.writeUInt8(fn, 7); r.writeUInt8(cant * 2, 8);
+      for (let i = 0; i < cant; i++) r.writeUInt16BE(registros.get(dir + i) ?? 0, 9 + i * 2);
+      s.write(r);
+    });
+  });
+  await new Promise((ok) => servidor.listen(0, '127.0.0.1', ok));
+  const puerto = servidor.address().port;
+  const cfg = {
+    maquinaId: 'laser-3kw',
+    modbus: { host: '127.0.0.1', puerto, timeoutMs: 1000 },
+    campos: {
+      'laser.potenciaW': { registro: 100 },
+      'laser.tempC': { registro: 101, tipo: 'int16', escala: 0.1 },
+      'laser.horasEmitiendo': { registro: 200, tipo: 'uint32' },
+      'posicion.x': { registro: null },
+    },
+  };
+  const ad = crearAdaptador(cfg);
+  try {
+    await ad.conectar();
+    const v = await ad.leer();
+    assert.equal(v['laser.potenciaW'], 2400);
+    assert.ok(Math.abs(v['laser.tempC'] - 24.5) < 1e-9);
+    assert.equal(v['laser.horasEmitiendo'], 1203);
+    assert.ok(!('posicion.x' in v), 'un campo sin dirección no existe: null en la muestra, no cero');
+    const m = armarMuestra(v, cfg);
+    assert.equal(m.estado, 'produciendo');
+    assert.equal(m.posicion, null);
+    assert.ok(vistos.every((fn) => fn === 3 || fn === 4), 'sólo se pidieron lecturas');
+    // El equipo corta la conexión (se reinició el switch).
+    for (const s of await new Promise((ok) => servidor.getConnections(() => ok([])))) s.destroy();
+    ad.cliente.sock.destroy();
+    await new Promise((ok) => setTimeout(ok, 20));
+    assert.equal(ad.conectado, false, 'el socket muerto se olvida para poder reconectar');
+    await ad.conectar();
+    assert.equal((await ad.leer())['laser.potenciaW'], 2400);
+  } finally {
+    ad.cerrar();
+    await new Promise((ok) => servidor.close(ok));
+  }
+});
+
+fs.rmSync(dirCola, { recursive: true, force: true });
+
+await Promise.all(asincronos);
 
 if (dbt) {
   dbt.cerrar();

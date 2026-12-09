@@ -383,6 +383,55 @@ try {
     assert.equal((await pedir('POST', '/telemetria', { estado: 'volando' })).status, 400);
   });
 
+  await test('la pasarela reenvía un lote y NO se duplica', async () => {
+    // La respuesta del primer envío "se perdió": la pasarela manda lo mismo.
+    const base = Date.parse('2026-12-09T09:00:00Z');
+    const muestras = Array.from({ length: 30 }, (_, i) => ({
+      id: `pas-${i}`, fecha: new Date(base + i * 1000).toISOString(), estado: 'produciendo', maquinaId: 'laser-lote',
+    }));
+    const r1 = await pedir('POST', '/telemetria/lote', { muestras });
+    assert.equal(r1.status, 200, JSON.stringify(r1.body));
+    assert.equal(r1.body.nuevas, 30);
+    const r2 = await pedir('POST', '/telemetria/lote', { muestras });
+    assert.equal(r2.body.nuevas, 0);
+    assert.equal(r2.body.duplicadas, 30);
+  });
+
+  await test('una muestra inválida no traba el lote entero', async () => {
+    // Si se rechazara todo, la pasarela reintentaría la misma basura para
+    // siempre y lo que viene detrás no llegaría nunca.
+    const r = await pedir('POST', '/telemetria/lote', { muestras: [
+      { id: 'v-1', estado: 'inactiva', maquinaId: 'laser-lote' },
+      { id: 'v-2', estado: 'volando', maquinaId: 'laser-lote' },
+      { id: 'v-3', estado: 'pausada', maquinaId: 'laser-lote' },
+    ] });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.nuevas, 2);
+    assert.equal(r.body.rechazadas, 1);
+    assert.equal(r.body.rechazos[0].indice, 1);
+  });
+
+  await test('el lote pide el mismo token que la muestra suelta, y tiene tope', async () => {
+    process.env.KORT_MACHINE_TOKEN = 'secreto-de-prueba';
+    try {
+      assert.equal((await pedir('POST', '/telemetria/lote', { muestras: [{ estado: 'alarma' }] })).status, 403);
+    } finally {
+      delete process.env.KORT_MACHINE_TOKEN;
+    }
+    const muchas = Array.from({ length: 501 }, () => ({ estado: 'inactiva' }));
+    assert.equal((await pedir('POST', '/telemetria/lote', { muestras: muchas })).status, 413);
+    assert.equal((await pedir('POST', '/telemetria/lote', { otra: 1 })).status, 400);
+  });
+
+  await test('el tablero recibe paradas, alarmas y horas de haz', async () => {
+    const t = (await pedir('GET', '/telemetria?horas=1')).body;
+    assert.ok(t.actividad, 'falta el bloque de actividad');
+    assert.ok(Array.isArray(t.actividad.episodios));
+    assert.ok(Array.isArray(t.actividad.alarmas));
+    assert.ok('fuente' in t.actividad.emision);
+    assert.ok('segundos' in t.actividad.sinSenal);
+  });
+
   /* ================================================================== */
   grupo('Respaldo, búsqueda y consultas');
 
